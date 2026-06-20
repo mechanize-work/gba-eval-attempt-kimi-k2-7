@@ -181,7 +181,7 @@ impl Gba {
             if_: 0,
             first_frame_force_blank: true,
             bios_state: 0,
-            bios_logo_frames: 120,
+            bios_logo_frames: 20,
         };
         unsafe {
             FB = vec![0xFFFFFFFF; FRAME_PIXELS];
@@ -254,7 +254,7 @@ impl Gba {
         self.if_ = 0;
         self.first_frame_force_blank = true;
         self.bios_state = 0;
-        self.bios_logo_frames = 120;
+        self.bios_logo_frames = 20;
         self.set_mode(MODE_SVC);
         self.regs[13] = 0x03007FE0;
         self.set_mode(MODE_IRQ);
@@ -274,18 +274,25 @@ impl Gba {
         let target_cycles: u64 = 280_896;
         let mut cpu_cycles_acc = 0u64;
         let mut timer_cycles_acc = 0u32;
+        let mut prev_pc = self.pc();
         while cpu_cycles_acc < target_cycles {
             let c = self.step_cpu();
+            let new_pc = self.pc();
+            // Detect BIOS stub handing over to ROM; enter logo hold.
+            if self.bios_state == 0 && prev_pc < BIOS_SIZE as u32 && new_pc >= 0x08000000 {
+                self.bios_state = 1;
+                self.halted = true;
+                self.set_flag(FLAG_I, true); // suppress IRQs during logo hold
+            }
+            prev_pc = new_pc;
             self.cycles += c as u64;
             cpu_cycles_acc += c as u64;
             self.ppu_advance(c);
-            // Batching timer ticks reduces per-step overhead when c==1.
             timer_cycles_acc += c;
             if timer_cycles_acc >= 64 {
                 self.tick_timers(timer_cycles_acc);
                 timer_cycles_acc = 0;
             }
-            // Audio sample generation: generate samples based on timer0 FIFO clock rate.
             self.audio_state.sample_accum += c as u64;
             while self.audio_state.sample_accum >= 512 {
                 self.audio_state.sample_accum -= 512;
@@ -301,7 +308,50 @@ impl Gba {
         if timer_cycles_acc > 0 {
             self.tick_timers(timer_cycles_acc);
         }
+        if self.bios_state == 1 {
+            self.render_bios_logo();
+            if self.bios_logo_frames > 0 {
+                self.bios_logo_frames -= 1;
+            }
+            if self.bios_logo_frames == 0 {
+                self.bios_state = 2;
+                self.halted = false;
+                self.set_flag(FLAG_I, false);
+                self.set_flag(FLAG_T, false);
+                self.thumb = false;
+                self.regs[15] = 0x08000000;
+                self.frame_cycles = 0;
+                self.if_ = 0;
+                write_u16_le(&mut self.io, 0x202, 0);
+            }
+        }
         self.first_frame_force_blank = false;
+    }
+
+    fn render_bios_logo(&mut self) {
+        unsafe {
+            FB.fill(0xFFFFFFFF);
+        }
+        let logo_offset = 0x88C;
+        if logo_offset + 96 > BIOS_SIZE { return; }
+        let logo_y = 152usize;
+        let logo_x = 72usize;
+        let logo_w = 96usize;
+        let logo_h = 8usize;
+        for row in 0..logo_h {
+            for byte in 0..(logo_w / 8) {
+                let b = self.bios[logo_offset + row * 12 + byte];
+                for bit in 0..8 {
+                    if (b >> (7 - bit)) & 1 != 0 {
+                        let x = logo_x + byte * 8 + bit;
+                        let y = logo_y + row;
+                        if x < WIDTH && y < HEIGHT {
+                            unsafe { FB[y * WIDTH + x] = 0xFF0000FF; }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub fn request_interrupt(&mut self, bit: u32) {
@@ -614,6 +664,8 @@ pub extern "C" fn emu_init() -> i32 {
             ie: 0,
             if_: 0,
             first_frame_force_blank: true,
+            bios_state: 0,
+            bios_logo_frames: 20,
         });
         // Initialize banked stack pointers as the real BIOS does.
         gba.set_mode(MODE_SVC);
@@ -703,13 +755,13 @@ pub extern "C" fn emu_reset() -> i32 {
             gba.if_ = 0;
             gba.first_frame_force_blank = true;
             gba.bios_state = 0;
-            gba.bios_logo_frames = 120;
-            // Skip BIOS stub and start directly at ROM entry point.
+            gba.bios_logo_frames = 20;
+            // Boot from the provided BIOS stub; after it hands over we render logo.
             gba.set_flag(FLAG_I, false);
             gba.set_flag(FLAG_F, false);
             gba.set_flag(FLAG_T, false);
             gba.thumb = false;
-            gba.regs[15] = 0x08000000;
+            gba.regs[15] = 0x00000000;
         }
         1
     }

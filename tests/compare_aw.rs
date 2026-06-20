@@ -30,7 +30,7 @@ fn compare_another_world_60() {
         emu_load_rom(rom_bytes.len() as i32);
         for f in 0..60 {
             emu_run_frame();
-            if f < 10 { continue; } // skip boot/white frames
+            if f < 21 { continue; } // skip boot/white frames
             let fb_ptr = emu_framebuffer();
             let fb = std::slice::from_raw_parts(fb_ptr as *const u8, 240*160*4);
             let mine = fb_to_rgba(fb);
