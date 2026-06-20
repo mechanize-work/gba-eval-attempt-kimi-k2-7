@@ -2,11 +2,12 @@ use crate::*;
 
 impl Gba {
     pub fn step_cpu(&mut self) -> u32 {
-        // Interrupt dispatch
+        // Interrupt dispatch / wake from halt
         if !self.flag(FLAG_I) {
             let ie = self.read16(0x04000200);
             let if_ = self.read16(0x04000202);
             if ie & if_ & 0x3FFF != 0 {
+                self.halted = false;
                 let pc = self.regs[15];
                 let old_cpsr = self.cpsr;
                 let was_thumb = self.thumb;
@@ -20,6 +21,9 @@ impl Gba {
                 self.regs[15] = 0x18;
                 return 3;
             }
+        }
+        if self.halted {
+            return 1;
         }
         let pc = self.regs[15];
         if self.thumb {
@@ -66,9 +70,16 @@ impl Gba {
             0b10110 => self.thumb_thumb_misc(opcode, pc),
             0b10111 => self.thumb_conditional_branch(opcode, pc),
             0b11000 => self.thumb_unconditional_branch(opcode, pc),
-            0b11001..=0b11010 => self.thumb_long_branch_link(opcode, pc),
-            0b11011 => self.thumb_swi(pc),
-            0b11100..=0b11111 => self.thumb_long_branch_link(opcode, pc),
+            0b11010 => self.thumb_conditional_branch(opcode, pc),
+            0b11011 => {
+                if ((opcode >> 8) & 0xF) == 0xF {
+                    self.thumb_swi(pc)
+                } else {
+                    self.thumb_conditional_branch(opcode, pc)
+                }
+            }
+            0b11100 => self.thumb_unconditional_branch(opcode, pc),
+            0b11101..=0b11111 => self.thumb_long_branch_link(opcode, pc),
             _ => 1,
         }
     }
@@ -264,30 +275,49 @@ impl Gba {
         let w = (opcode >> 21) & 1 != 0;
         let load = (opcode >> 20) & 1 != 0;
         let rn = ((opcode >> 16) & 0xF) as usize;
-        let mut reglist = opcode & 0xFFFF;
-        let mut addr = if rn == 15 { pc.wrapping_add(8) } else { self.regs[rn] };
+        let reglist = opcode & 0xFFFF;
+        let addr = if rn == 15 { pc.wrapping_add(8) } else { self.regs[rn] };
         let count = reglist.count_ones() as u32;
         if count == 0 { return 1; }
-        let first = addr;
-        if !up {
-            addr = addr.wrapping_sub(count * 4);
-            if pre { addr = addr.wrapping_add(4); }
+        let mut cur = if up {
+            if pre { addr.wrapping_add(4) } else { addr }
         } else {
-            if pre { addr = addr.wrapping_add(4); }
-        }
-        let base_addr = addr;
-        for r in 0..16 {
+            if pre { addr.wrapping_sub(4) } else { addr }
+        };
+        let step = |a: u32| if up { a.wrapping_add(4) } else { a.wrapping_sub(4) };
+        // For descending modes the first register in the list is stored at the highest address.
+        let regs_iter: Box<dyn Iterator<Item = usize>> = if up {
+            Box::new(0..16)
+        } else {
+            Box::new((0..16).rev())
+        };
+        for r in regs_iter {
             if reglist & (1 << r) != 0 {
                 if load {
-                    self.regs[r] = self.read32(addr);
+                    self.regs[r] = self.read32(cur);
                 } else {
-                    self.write32(addr, self.regs[r]);
+                    self.write32(cur, self.regs[r]);
                 }
-                addr = addr.wrapping_add(4);
+                cur = step(cur);
             }
         }
         if w && rn != 15 {
-            self.regs[rn] = if up { first.wrapping_add(count * 4) } else { first.wrapping_sub(count * 4) };
+            self.regs[rn] = if up { addr.wrapping_add(count * 4) } else { addr.wrapping_sub(count * 4) };
+        }
+        if load && (reglist & (1 << 15)) != 0 {
+            if s {
+                let new_cpsr = match self.mode() {
+                    MODE_FIQ => self.spsr_fiq,
+                    MODE_IRQ => self.spsr_irq,
+                    MODE_SVC => self.spsr_svc,
+                    MODE_ABT => self.spsr_abt,
+                    MODE_UND => self.spsr_und,
+                    _ => self.cpsr,
+                };
+                self.cpsr = new_cpsr;
+                self.thumb = (self.cpsr & FLAG_T) != 0;
+            }
+            self.regs[15] &= !1;
         }
         1
     }
@@ -303,7 +333,13 @@ impl Gba {
         1
     }
 
-    fn arm_swi_or_bkpt(&mut self, _opcode: u32, pc: u32) -> u32 {
+    fn arm_swi_or_bkpt(&mut self, opcode: u32, pc: u32) -> u32 {
+        let swi_num = opcode & 0xFFFFFF;
+        if swi_num == 0x04 || swi_num == 0x05 {
+            self.halted = true;
+            self.regs[15] = pc.wrapping_add(4);
+            return 1;
+        }
         // SWI enters Supervisor mode, saves PC in R14_svc, CPSR in SPSR_svc, PC=0x08
         let old_cpsr = self.cpsr;
         self.set_mode(MODE_SVC);
@@ -584,13 +620,21 @@ impl Gba {
     }
 
     fn thumb_swi(&mut self, pc: u32) -> u32 {
+        let swi_num = (self.read16(pc) & 0xFF) as u32;
+        if swi_num == 0x04 || swi_num == 0x05 {
+            // IntrWait / VBlankIntrWait: halt CPU until interrupt, then return after SWI.
+            self.halted = true;
+            self.regs[15] = pc.wrapping_add(2);
+            return 1;
+        }
         let old_cpsr = self.cpsr;
         self.set_mode(MODE_SVC);
         self.set_flag(FLAG_I, true);
         self.set_flag(FLAG_T, false);
         self.thumb = false;
         self.spsr_svc = old_cpsr;
-        self.regs[14] = pc.wrapping_add(2); // Thumb SWI: LR points after SWI, BIOS reads LR-2
+        // Thumb SWI: LR is odd (A+3) so BIOS reads SWI number at LR-2 and returns to A+2.
+        self.regs[14] = pc.wrapping_add(3);
         self.regs[15] = 0x08;
         1
     }

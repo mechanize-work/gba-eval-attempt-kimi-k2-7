@@ -64,6 +64,7 @@ pub struct Gba {
     cycles: u64,
     frame_cycles: u32,
     prev_cycles: u64,
+    halted: bool,
     // audio
     sample_cycles: u64,
     audio_state: audio::AudioState,
@@ -418,11 +419,22 @@ pub extern "C" fn emu_init() -> i32 {
             cycles: 0,
             frame_cycles: 0,
             prev_cycles: 0,
+            halted: false,
             sample_cycles: 0,
             audio_state: audio::AudioState::default(),
         });
-        // Skip the provided BIOS stub boot and start directly at the ROM entry point.
+        // Initialize banked stack pointers as the real BIOS does.
+        gba.set_mode(MODE_SVC);
+        gba.regs[13] = 0x03007FE0;
+        gba.set_mode(MODE_IRQ);
+        gba.regs[13] = 0x03007FA0;
         gba.set_mode(MODE_SYS);
+        gba.regs[13] = 0x03007F00;
+        // Default IRQ return handler (SUBS PC, LR, #4) at 0x03007F00,
+        // pointed to by 0x03FFFFFC (mirrored IWRAM 0x7FFC).
+        write_u32_le(&mut gba.iwram, 0x7F00, 0xe25ef004);
+        write_u32_le(&mut gba.iwram, 0x7FFC, 0x03007F00);
+        // Skip the provided BIOS stub boot and start directly at the ROM entry point.
         gba.set_flag(FLAG_I, false);
         gba.set_flag(FLAG_F, false);
         gba.set_flag(FLAG_T, false);
@@ -481,11 +493,22 @@ pub extern "C" fn emu_reset() -> i32 {
             gba.cycles = 0;
             gba.frame_cycles = 0;
             gba.prev_cycles = 0;
+            gba.halted = false;
             gba.audio_state = audio::AudioState::default();
             gba.sample_cycles = 0;
             // Skip BIOS boot: start directly at ROM entry point in SYSTEM mode.
-            // Skip BIOS boot and start directly at the ROM entry point.
+            // Re-initialize banked stack pointers.
+            gba.set_mode(MODE_SVC);
+            gba.regs[13] = 0x03007FE0;
+            gba.set_mode(MODE_IRQ);
+            gba.regs[13] = 0x03007FA0;
             gba.set_mode(MODE_SYS);
+            gba.regs[13] = 0x03007F00;
+            // Default IRQ return handler (SUBS PC, LR, #4) at 0x03007F00,
+            // pointed to by 0x03FFFFFC (mirrored IWRAM 0x7FFC).
+            write_u32_le(&mut gba.iwram, 0x7F00, 0xe25ef004);
+            write_u32_le(&mut gba.iwram, 0x7FFC, 0x03007F00);
+            // Skip BIOS boot and start directly at the ROM entry point.
             gba.set_flag(FLAG_I, false);
             gba.set_flag(FLAG_F, false);
             gba.set_flag(FLAG_T, false);
