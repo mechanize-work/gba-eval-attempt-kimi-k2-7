@@ -142,7 +142,7 @@ impl Gba {
             0x03 => self.iwram[(addr & (IWRAM_SIZE as u32 - 1)) as usize],
             0x04 => read_io8(self, (addr & 0x3FF) as usize),
             0x05 => self.pal[(addr & 0x3FF) as usize],
-            0x06 => self.vram[(addr & 0x1FFFF) as usize], // 96KB mirrored weirdly
+            0x06 => self.vram[(addr & (VRAM_SIZE as u32 - 1)) as usize],
             0x07 => self.oam[(addr & 0x3FF) as usize],
             0x08..=0x0D => {
                 let off = (addr - 0x08000000) as usize;
@@ -163,7 +163,7 @@ impl Gba {
             0x03 => read_u16_le(&self.iwram, (a & (IWRAM_SIZE as u32 - 1)) as usize),
             0x04 => read_io16(self, (a & 0x3FF) as usize),
             0x05 => read_u16_le(&self.pal, (a & 0x3FF) as usize),
-            0x06 => read_u16_le(&self.vram, (a & 0x1FFFF) as usize),
+            0x06 => read_u16_le(&self.vram, (a & (VRAM_SIZE as u32 - 1)) as usize),
             0x07 => read_u16_le(&self.oam, (a & 0x3FF) as usize),
             0x08..=0x0D => {
                 let off = (a - 0x08000000) as usize;
@@ -184,7 +184,7 @@ impl Gba {
             0x03 => read_u32_le(&self.iwram, (a & (IWRAM_SIZE as u32 - 1)) as usize),
             0x04 => read_io32(self, (a & 0x3FF) as usize),
             0x05 => read_u32_le(&self.pal, (a & 0x3FF) as usize),
-            0x06 => read_u32_le(&self.vram, (a & 0x1FFFF) as usize),
+            0x06 => read_u32_le(&self.vram, (a & (VRAM_SIZE as u32 - 1)) as usize),
             0x07 => read_u32_le(&self.oam, (a & 0x3FF) as usize),
             0x08..=0x0D => {
                 let off = (a - 0x08000000) as usize;
@@ -206,7 +206,7 @@ impl Gba {
                 if a & 1 == 0 { self.pal[a+1] = v; }
             }
             0x06 => {
-                let a = (addr & 0x1FFFF) as usize;
+                let a = (addr & (VRAM_SIZE as u32 - 1)) as usize;
                 self.vram[a] = v;
                 if a & 1 == 0 { self.vram[a+1] = v; }
             }
@@ -225,7 +225,7 @@ impl Gba {
             0x03 => write_u16_le(&mut self.iwram, (a & (IWRAM_SIZE as u32 - 1)) as usize, v),
             0x04 => write_io16(self, (a & 0x3FF) as usize, v),
             0x05 => write_u16_le(&mut self.pal, (a & 0x3FF) as usize, v),
-            0x06 => write_u16_le(&mut self.vram, (a & 0x1FFFF) as usize, v),
+            0x06 => write_u16_le(&mut self.vram, (a & (VRAM_SIZE as u32 - 1)) as usize, v),
             0x07 => write_u16_le(&mut self.oam, (a & 0x3FF) as usize, v),
             _ => {}
         }
@@ -241,7 +241,7 @@ impl Gba {
                 write_u32_le(&mut self.pal, o, v);
             }
             0x06 => {
-                let o = (a & 0x1FFFF) as usize;
+                let o = (a & (VRAM_SIZE as u32 - 1)) as usize;
                 write_u32_le(&mut self.vram, o, v);
             }
             0x07 => {
@@ -274,6 +274,38 @@ impl Gba {
     fn mode(&self) -> u32 { self.cpsr & 0x1F }
     fn set_mode(&mut self, mode: u32) {
         self.cpsr = (self.cpsr & !0x1F) | (mode & 0x1F);
+    }
+    fn spsr_current(&self) -> u32 {
+        match self.mode() {
+            MODE_FIQ => self.spsr_fiq,
+            MODE_IRQ => self.spsr_irq,
+            MODE_SVC => self.spsr_svc,
+            MODE_ABT => self.spsr_abt,
+            MODE_UND => self.spsr_und,
+            _ => self.cpsr,
+        }
+    }
+    fn spsr_current_mut(&mut self) -> &mut u32 {
+        match self.mode() {
+            MODE_FIQ => &mut self.spsr_fiq,
+            MODE_IRQ => &mut self.spsr_irq,
+            MODE_SVC => &mut self.spsr_svc,
+            MODE_ABT => &mut self.spsr_abt,
+            MODE_UND => &mut self.spsr_und,
+            _ => &mut self.cpsr,
+        }
+    }
+    fn msr(&mut self, use_spsr: bool, mask: u32, value: u32) {
+        let target = if use_spsr { self.spsr_current_mut() } else { &mut self.cpsr };
+        for byte in 0..4 {
+            if (mask >> byte) & 1 != 0 {
+                let shift = byte * 8;
+                *target = (*target & !(0xFF << shift)) | (((value >> shift) & 0xFF) << shift);
+            }
+        }
+        if !use_spsr {
+            self.thumb = (self.cpsr & FLAG_T) != 0;
+        }
     }
     fn flag(&self, f: u32) -> bool { (self.cpsr & f) != 0 }
     fn set_flag(&mut self, f: u32, v: bool) {

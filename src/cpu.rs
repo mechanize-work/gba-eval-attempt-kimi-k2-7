@@ -18,14 +18,14 @@ impl Gba {
         }
         let op = (opcode >> 25) & 0b111;
         match op {
-            0b000 => self.arm_data_processing(opcode),
-            0b001 => self.arm_data_processing(opcode),
-            0b010 => self.arm_load_store_word_byte(opcode),
-            0b011 => self.arm_misc_load_store(opcode),
-            0b100 => self.arm_block_transfer(opcode),
-            0b101 => self.arm_branch(opcode),
+            0b000 => self.arm_data_processing(opcode, pc),
+            0b001 => self.arm_data_processing(opcode, pc),
+            0b010 => self.arm_load_store_word_byte(opcode, pc),
+            0b011 => self.arm_misc_load_store(opcode, pc),
+            0b100 => self.arm_block_transfer(opcode, pc),
+            0b101 => self.arm_branch(opcode, pc),
             0b110 => { /* coprocessor - undefined */ self.regs[15] = pc.wrapping_add(4); 1 }
-            0b111 => self.arm_swi_or_bkpt(opcode),
+            0b111 => self.arm_swi_or_bkpt(opcode, pc),
             _ => 1,
         }
     }
@@ -52,7 +52,38 @@ impl Gba {
     }
 
     // --- ARM ---
-    fn arm_data_processing(&mut self, opcode: u32) -> u32 {
+    fn arm_data_processing(&mut self, opcode: u32, pc: u32) -> u32 {
+        // BX
+        if (opcode & 0x0FF000F0) == 0x01200010 {
+            let rm = (opcode & 0xF) as usize;
+            let target = if rm == 15 { pc.wrapping_add(8) } else { self.regs[rm] };
+            self.thumb = (target & 1) != 0;
+            self.set_flag(FLAG_T, self.thumb);
+            self.regs[15] = target & !1;
+            return 1;
+        }
+        // MRS/MSR
+        if ((opcode >> 24) & 1) != 0 && ((opcode >> 23) & 1) == 0 {
+            let use_spsr = ((opcode >> 22) & 1) != 0;
+            if ((opcode >> 21) & 1) == 0 {
+                // MRS Rd, PSR
+                let rd = ((opcode >> 12) & 0xF) as usize;
+                self.regs[rd] = if use_spsr { self.spsr_current() } else { self.cpsr };
+            } else {
+                // MSR PSR_fields, Rm/imm
+                let source = if ((opcode >> 25) & 1) != 0 {
+                    let imm = opcode & 0xFF;
+                    let rot = ((opcode >> 8) & 0xF) * 2;
+                    imm.rotate_right(rot)
+                } else {
+                    let rm = (opcode & 0xF) as usize;
+                    self.regs[rm]
+                };
+                let mask = (opcode >> 16) & 0xF;
+                self.msr(use_spsr, mask, source);
+            }
+            return 1;
+        }
         let i = (opcode >> 25) & 1 != 0;
         let s = (opcode >> 20) & 1 != 0;
         let rn = ((opcode >> 16) & 0xF) as usize;
@@ -69,7 +100,7 @@ impl Gba {
             let rm = (opcode & 0xF) as usize;
             let shift_type = (opcode >> 5) & 0b11;
             let reg_shift = (opcode >> 4) & 1 != 0;
-            let val = self.regs[rm];
+            let val = if rm == 15 { pc.wrapping_add(8) } else { self.regs[rm] };
             let shift_amount;
             if reg_shift {
                 let rs = ((opcode >> 8) & 0xF) as usize;
@@ -82,37 +113,55 @@ impl Gba {
             operand2 = v;
             shifter_carry = c;
         }
-        let a = self.regs[rn];
+        let a = if rn == 15 { pc.wrapping_add(8) } else { self.regs[rn] };
         let mut result: u32 = 0;
         let mut set_zn = false;
         match subcode {
-            0x0 => { result = a & operand2; self.regs[rd] = result; set_zn = s; }
-            0x1 => { result = a ^ operand2; self.regs[rd] = result; set_zn = s; }
-            0x2 => { let (r, c, v) = self.sub_flags(a, operand2); result = r; self.regs[rd] = result; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); set_zn = true; } }
-            0x3 => { let (r, c, v) = self.sub_flags(operand2, a); result = r; self.regs[rd] = result; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); set_zn = true; } }
-            0x4 => { let (r, c, v) = self.add_flags(a, operand2); result = r; self.regs[rd] = result; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); set_zn = true; } }
-            0x5 => { let (r, c, v) = self.add_flags(a, operand2); result = r; self.regs[rd] = result; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); set_zn = true; } }
-            0x6 => { let (r, c, v) = self.add_flags(a, operand2); result = r; self.regs[rd] = result; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); set_zn = true; } }
-            0x7 => { let (r, c, v) = self.sub_flags(a, operand2); result = r; self.regs[rd] = result; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); set_zn = true; } }
-            0x8 => { result = a & operand2; set_zn = s; if s { self.set_flag(FLAG_C, shifter_carry); } }
-            0x9 => { result = a ^ operand2; set_zn = s; if s { self.set_flag(FLAG_C, shifter_carry); } }
-            0xA => { let (r, c, v) = self.sub_flags(a, operand2); result = r; set_zn = s; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
-            0xB => { let (r, c, v) = self.add_flags(a, operand2); result = r; set_zn = s; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
-            0xC => { result = a | operand2; self.regs[rd] = result; set_zn = s; if s { self.set_flag(FLAG_C, shifter_carry); } }
-            0xD => { result = operand2; self.regs[rd] = result; set_zn = s; if s { self.set_flag(FLAG_C, shifter_carry); } }
-            0xE => { result = a & !operand2; self.regs[rd] = result; set_zn = s; if s { self.set_flag(FLAG_C, shifter_carry); } }
-            0xF => { result = !operand2; self.regs[rd] = result; set_zn = s; if s { self.set_flag(FLAG_C, shifter_carry); } }
+            0x0 => { result = a & operand2; }
+            0x1 => { result = a ^ operand2; }
+            0x2 => { let (r, c, v) = self.sub_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
+            0x3 => { let (r, c, v) = self.sub_flags(operand2, a); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
+            0x4 => { let (r, c, v) = self.add_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
+            0x5 => { let (r, c, v) = self.add_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
+            0x6 => { let (r, c, v) = self.add_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
+            0x7 => { let (r, c, v) = self.sub_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
+            0x8 => { result = a & operand2; if s { self.set_flag(FLAG_C, shifter_carry); } }
+            0x9 => { result = a ^ operand2; if s { self.set_flag(FLAG_C, shifter_carry); } }
+            0xA => { let (r, c, v) = self.sub_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
+            0xB => { let (r, c, v) = self.add_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
+            0xC => { result = a | operand2; if s { self.set_flag(FLAG_C, shifter_carry); } }
+            0xD => { result = operand2; if s { self.set_flag(FLAG_C, shifter_carry); } }
+            0xE => { result = a & !operand2; if s { self.set_flag(FLAG_C, shifter_carry); } }
+            0xF => { result = !operand2; if s { self.set_flag(FLAG_C, shifter_carry); } }
             _ => {}
+        }
+        if rd == 15 {
+            if s {
+                // SPSR->CPSR for exception returns
+                let new_cpsr = match self.mode() {
+                    MODE_FIQ => self.spsr_fiq,
+                    MODE_IRQ => self.spsr_irq,
+                    MODE_SVC => self.spsr_svc,
+                    MODE_ABT => self.spsr_abt,
+                    MODE_UND => self.spsr_und,
+                    _ => self.cpsr,
+                };
+                self.cpsr = new_cpsr;
+                self.thumb = (self.cpsr & FLAG_T) != 0;
+            }
+            self.regs[15] = result & !1;
+            return 1;
+        } else {
+            self.regs[rd] = result;
         }
         if set_zn {
             self.set_flag(FLAG_Z, result == 0);
             self.set_flag(FLAG_N, (result >> 31) & 1 != 0);
         }
-        // TODO: T bit handling for MOVS/RDXS to R15
         1
     }
 
-    fn arm_load_store_word_byte(&mut self, opcode: u32) -> u32 {
+    fn arm_load_store_word_byte(&mut self, opcode: u32, pc: u32) -> u32 {
         let load = (opcode >> 20) & 1 != 0;
         let byte = (opcode >> 22) & 1 != 0;
         let up = (opcode >> 23) & 1 != 0;
@@ -120,7 +169,7 @@ impl Gba {
         let rn = ((opcode >> 16) & 0xF) as usize;
         let rd = ((opcode >> 12) & 0xF) as usize;
         let mut offset = opcode & 0xFFF;
-        let mut addr = self.regs[rn];
+        let mut addr = if rn == 15 { pc.wrapping_add(8) } else { self.regs[rn] };
         if pre {
             addr = if up { addr.wrapping_add(offset) } else { addr.wrapping_sub(offset) };
         }
@@ -141,7 +190,7 @@ impl Gba {
         1
     }
 
-    fn arm_misc_load_store(&mut self, opcode: u32) -> u32 {
+    fn arm_misc_load_store(&mut self, opcode: u32, pc: u32) -> u32 {
         // LDRH/STRH/LDRSB/LDRSH
         let load = (opcode >> 20) & 1 != 0;
         let pre = (opcode >> 24) & 1 != 0;
@@ -155,9 +204,10 @@ impl Gba {
             let lo = opcode & 0xF;
             offset = (hi << 4) | lo;
         } else {
-            offset = self.regs[(opcode & 0xF) as usize];
+            let rm = (opcode & 0xF) as usize;
+            offset = if rm == 15 { pc.wrapping_add(8) } else { self.regs[rm] };
         }
-        let mut addr = self.regs[rn];
+        let mut addr = if rn == 15 { pc.wrapping_add(8) } else { self.regs[rn] };
         if pre {
             addr = if up { addr.wrapping_add(offset) } else { addr.wrapping_sub(offset) };
         }
@@ -187,7 +237,7 @@ impl Gba {
         1
     }
 
-    fn arm_block_transfer(&mut self, opcode: u32) -> u32 {
+    fn arm_block_transfer(&mut self, opcode: u32, pc: u32) -> u32 {
         let pre = (opcode >> 24) & 1 != 0;
         let up = (opcode >> 23) & 1 != 0;
         let s = (opcode >> 22) & 1 != 0;
@@ -195,7 +245,7 @@ impl Gba {
         let load = (opcode >> 20) & 1 != 0;
         let rn = ((opcode >> 16) & 0xF) as usize;
         let mut reglist = opcode & 0xFFFF;
-        let mut addr = self.regs[rn];
+        let mut addr = if rn == 15 { pc.wrapping_add(8) } else { self.regs[rn] };
         let count = reglist.count_ones() as u32;
         if count == 0 { return 1; }
         let first = addr;
@@ -222,27 +272,26 @@ impl Gba {
         1
     }
 
-    fn arm_branch(&mut self, opcode: u32) -> u32 {
+    fn arm_branch(&mut self, opcode: u32, pc: u32) -> u32 {
         let link = (opcode >> 24) & 1 != 0;
-        let offset = ((opcode & 0xFFFFFF) as i32) << 8 >> 8; // sign extend 24-bit
-        let target = self.regs[15].wrapping_add((offset as u32) << 2);
+        let offset = ((opcode & 0xFFFFFF) as u32).wrapping_shl(8) as i32 >> 8; // sign extend 24-bit
+        let target = pc.wrapping_add(8).wrapping_add((offset as u32).wrapping_shl(2));
         if link {
-            self.regs[14] = self.regs[15].wrapping_sub(4);
+            self.regs[14] = pc.wrapping_add(4);
         }
         self.regs[15] = target;
         1
     }
 
-    fn arm_swi_or_bkpt(&mut self, opcode: u32) -> u32 {
+    fn arm_swi_or_bkpt(&mut self, opcode: u32, pc: u32) -> u32 {
         // SWI enters Supervisor mode, saves PC in R14_svc, CPSR in SPSR_svc, PC=0x08
-        let pc = self.regs[15].wrapping_sub(4);
         let old_cpsr = self.cpsr;
         self.set_mode(MODE_SVC);
         self.set_flag(FLAG_I, true);
         self.set_flag(FLAG_T, false);
         self.thumb = false;
         self.spsr_svc = old_cpsr;
-        self.regs[14] = pc;
+        self.regs[14] = pc.wrapping_add(4);
         self.regs[15] = 0x08;
         1
     }
