@@ -1,10 +1,17 @@
 // GBA emulator wasm cdylib
 #![allow(non_snake_case)]
+#![allow(static_mut_refs)]
 
-use std::alloc::{alloc, Layout};
-use std::mem::MaybeUninit;
-use std::slice;
-use std::sync::atomic::{AtomicPtr, Ordering};
+mod cpu;
+mod ppu;
+mod dma;
+mod timers;
+mod audio;
+
+#[cfg(test)]
+mod tests;
+
+
 
 const WIDTH: usize = 240;
 const HEIGHT: usize = 160;
@@ -12,12 +19,293 @@ const FRAME_PIXELS: usize = WIDTH * HEIGHT;
 const ROM_MAX: usize = 32 * 1024 * 1024;
 const BIOS_SIZE: usize = 16 * 1024;
 
+// Memory region sizes
+const EWRAM_SIZE: usize = 256 * 1024;
+const IWRAM_SIZE: usize = 32 * 1024;
+const PAL_SIZE: usize = 1024;
+const VRAM_SIZE: usize = 96 * 1024;
+const OAM_SIZE: usize = 1024;
+const IO_SIZE: usize = 1024; // mirrored region
+
 static mut ROM_BUF: Vec<u8> = Vec::new();
 static mut ROM_LEN: usize = 0;
 static mut FB: Vec<u32> = Vec::new();
 static mut AUDIO_BUF: Vec<i16> = Vec::new();
+
+pub(crate) unsafe fn fb() -> &'static mut [u32] { &mut FB }
+pub(crate) unsafe fn audio_buf() -> &'static mut Vec<i16> { &mut AUDIO_BUF }
 static mut KEY_STATE: u32 = 0;
 
+// Static system state stored as raw pointers to heap to avoid huge statics.
+struct Gba {
+    ewram: Box<[u8]>,
+    iwram: Box<[u8]>,
+    pal: Box<[u8]>,
+    vram: Box<[u8]>,
+    oam: Box<[u8]>,
+    io: Box<[u8]>,
+    bios: Box<[u8]>,
+    // CPU state
+    regs: [u32; 16],
+    cpsr: u32,
+    spsr_fiq: u32,
+    spsr_irq: u32,
+    spsr_svc: u32,
+    spsr_abt: u32,
+    spsr_und: u32,
+    // banked registers for each mode (fiq, irq, svc, abt, und)
+    banked: [[u32; 7]; 5],
+    thumb: bool,
+    // system
+    cycles: u64,
+    frame_cycles: u32,
+    prev_cycles: u64,
+    // audio
+    sample_cycles: u64,
+    audio_state: audio::AudioState,
+}
+
+static mut GBA: Option<Box<Gba>> = None;
+
+fn with_gba<F, R>(f: F) -> R
+where F: FnOnce(&mut Gba) -> R {
+    unsafe { f(GBA.as_mut().expect("gba not initialized")) }
+}
+
+// ---- helpers ----
+fn bios_bytes() -> &'static [u8; BIOS_SIZE] {
+    include_bytes!("../spec/gba_bios_stub.bin")
+}
+
+fn read_u32_le(p: &[u8], addr: usize) -> u32 {
+    u32::from_le_bytes([p[addr], p[addr+1], p[addr+2], p[addr+3]])
+}
+fn write_u32_le(p: &mut [u8], addr: usize, v: u32) {
+    let b = v.to_le_bytes();
+    p[addr..addr+4].copy_from_slice(&b);
+}
+fn read_u16_le(p: &[u8], addr: usize) -> u16 {
+    u16::from_le_bytes([p[addr], p[addr+1]])
+}
+fn write_u16_le(p: &mut [u8], addr: usize, v: u16) {
+    let b = v.to_le_bytes();
+    p[addr..addr+2].copy_from_slice(&b);
+}
+
+fn read_io8(gba: &Gba, addr: usize) -> u8 {
+    gba.io[addr]
+}
+fn read_io16(gba: &Gba, addr: usize) -> u16 {
+    read_u16_le(&gba.io, addr)
+}
+fn read_io32(gba: &Gba, addr: usize) -> u32 {
+    read_u32_le(&gba.io, addr)
+}
+fn write_io8(gba: &mut Gba, addr: usize, v: u8) {
+    gba.io[addr] = v;
+}
+fn write_io16(gba: &mut Gba, addr: usize, v: u16) {
+    write_u16_le(&mut gba.io, addr, v);
+}
+fn write_io32(gba: &mut Gba, addr: usize, v: u32) {
+    write_u32_le(&mut gba.io, addr, v);
+}
+
+// ---- memory bus ----
+impl Gba {
+    fn run_frame(&mut self) {
+        let target_cycles: u64 = 280_896;
+        let mut cpu_cycles_acc = 0u64;
+        while cpu_cycles_acc < target_cycles {
+            let c = self.step_cpu();
+            self.cycles += c as u64;
+            cpu_cycles_acc += c as u64;
+            self.ppu_advance(c);
+            self.tick_timers(c);
+            // run DMA on immediate is handled on enable; VBlank/HBlank triggers below
+            // audio sample generation driven by timer0 FIFO requests
+        }
+    }
+
+    pub fn request_interrupt(&mut self, bit: u32) {
+        let if_ = read_u16_le(&self.io, 0x202) | (1 << bit);
+        write_u16_le(&mut self.io, 0x202, if_);
+    }
+
+    fn read8(&mut self, addr: u32) -> u8 {
+        let addr = addr & 0x0FFFFFFF;
+        match addr >> 24 {
+            0x00 => { // BIOS
+                if addr < BIOS_SIZE as u32 { self.bios[addr as usize] } else { 0 }
+            }
+            0x02 => self.ewram[(addr & (EWRAM_SIZE as u32 - 1)) as usize],
+            0x03 => self.iwram[(addr & (IWRAM_SIZE as u32 - 1)) as usize],
+            0x04 => read_io8(self, (addr & 0x3FF) as usize),
+            0x05 => self.pal[(addr & 0x3FF) as usize],
+            0x06 => self.vram[(addr & 0x1FFFF) as usize], // 96KB mirrored weirdly
+            0x07 => self.oam[(addr & 0x3FF) as usize],
+            0x08..=0x0D => {
+                let off = (addr - 0x08000000) as usize;
+                unsafe { if off < ROM_LEN { ROM_BUF[off] } else { 0 } }
+            }
+            _ => 0,
+        }
+    }
+    fn read16(&mut self, addr: u32) -> u16 {
+        let a = addr & !1;
+        match a >> 24 {
+            0x00 => {
+                if a + 1 < BIOS_SIZE as u32 {
+                    read_u16_le(&self.bios, a as usize)
+                } else { 0 }
+            }
+            0x02 => read_u16_le(&self.ewram, (a & (EWRAM_SIZE as u32 - 1)) as usize),
+            0x03 => read_u16_le(&self.iwram, (a & (IWRAM_SIZE as u32 - 1)) as usize),
+            0x04 => read_io16(self, (a & 0x3FF) as usize),
+            0x05 => read_u16_le(&self.pal, (a & 0x3FF) as usize),
+            0x06 => read_u16_le(&self.vram, (a & 0x1FFFF) as usize),
+            0x07 => read_u16_le(&self.oam, (a & 0x3FF) as usize),
+            0x08..=0x0D => {
+                let off = (a - 0x08000000) as usize;
+                unsafe { if off + 1 < ROM_LEN { read_u16_le(&ROM_BUF, off) } else { 0 } }
+            }
+            _ => 0,
+        }
+    }
+    fn read32(&mut self, addr: u32) -> u32 {
+        let a = addr & !3;
+        match a >> 24 {
+            0x00 => {
+                if a + 3 < BIOS_SIZE as u32 {
+                    read_u32_le(&self.bios, a as usize)
+                } else { 0 }
+            }
+            0x02 => read_u32_le(&self.ewram, (a & (EWRAM_SIZE as u32 - 1)) as usize),
+            0x03 => read_u32_le(&self.iwram, (a & (IWRAM_SIZE as u32 - 1)) as usize),
+            0x04 => read_io32(self, (a & 0x3FF) as usize),
+            0x05 => read_u32_le(&self.pal, (a & 0x3FF) as usize),
+            0x06 => read_u32_le(&self.vram, (a & 0x1FFFF) as usize),
+            0x07 => read_u32_le(&self.oam, (a & 0x3FF) as usize),
+            0x08..=0x0D => {
+                let off = (a - 0x08000000) as usize;
+                unsafe { if off + 3 < ROM_LEN { read_u32_le(&ROM_BUF, off) } else { 0 } }
+            }
+            _ => 0,
+        }
+    }
+    fn write8(&mut self, addr: u32, v: u8) {
+        let addr = addr & 0x0FFFFFFF;
+        match addr >> 24 {
+            0x02 => self.ewram[(addr & (EWRAM_SIZE as u32 - 1)) as usize] = v,
+            0x03 => self.iwram[(addr & (IWRAM_SIZE as u32 - 1)) as usize] = v,
+            0x04 => write_io8(self, (addr & 0x3FF) as usize, v),
+            0x05 => {
+                let a = (addr & 0x3FF) as usize;
+                self.pal[a] = v;
+                // 16-bit writes expected by games; mirror byte to neighbor for odd writes
+                if a & 1 == 0 { self.pal[a+1] = v; }
+            }
+            0x06 => {
+                let a = (addr & 0x1FFFF) as usize;
+                self.vram[a] = v;
+                if a & 1 == 0 { self.vram[a+1] = v; }
+            }
+            0x07 => {
+                let a = (addr & 0x3FF) as usize;
+                self.oam[a] = v;
+                if a & 1 == 0 { self.oam[a+1] = v; }
+            }
+            _ => {}
+        }
+    }
+    fn write16(&mut self, addr: u32, v: u16) {
+        let a = addr & !1;
+        match a >> 24 {
+            0x02 => write_u16_le(&mut self.ewram, (a & (EWRAM_SIZE as u32 - 1)) as usize, v),
+            0x03 => write_u16_le(&mut self.iwram, (a & (IWRAM_SIZE as u32 - 1)) as usize, v),
+            0x04 => write_io16(self, (a & 0x3FF) as usize, v),
+            0x05 => write_u16_le(&mut self.pal, (a & 0x3FF) as usize, v),
+            0x06 => write_u16_le(&mut self.vram, (a & 0x1FFFF) as usize, v),
+            0x07 => write_u16_le(&mut self.oam, (a & 0x3FF) as usize, v),
+            _ => {}
+        }
+    }
+    fn write32(&mut self, addr: u32, v: u32) {
+        let a = addr & !3;
+        match a >> 24 {
+            0x02 => write_u32_le(&mut self.ewram, (a & (EWRAM_SIZE as u32 - 1)) as usize, v),
+            0x03 => write_u32_le(&mut self.iwram, (a & (IWRAM_SIZE as u32 - 1)) as usize, v),
+            0x04 => write_io32(self, (a & 0x3FF) as usize, v),
+            0x05 => {
+                let o = (a & 0x3FF) as usize;
+                write_u32_le(&mut self.pal, o, v);
+            }
+            0x06 => {
+                let o = (a & 0x1FFFF) as usize;
+                write_u32_le(&mut self.vram, o, v);
+            }
+            0x07 => {
+                let o = (a & 0x3FF) as usize;
+                write_u32_le(&mut self.oam, o, v);
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---- CPU constants ----
+const MODE_USR: u32 = 0b10000;
+const MODE_FIQ: u32 = 0b10001;
+const MODE_IRQ: u32 = 0b10010;
+const MODE_SVC: u32 = 0b10011;
+const MODE_ABT: u32 = 0b10111;
+const MODE_UND: u32 = 0b11011;
+const MODE_SYS: u32 = 0b11111;
+
+const FLAG_N: u32 = 1 << 31;
+const FLAG_Z: u32 = 1 << 30;
+const FLAG_C: u32 = 1 << 29;
+const FLAG_V: u32 = 1 << 28;
+const FLAG_I: u32 = 1 << 7;
+const FLAG_F: u32 = 1 << 6;
+const FLAG_T: u32 = 1 << 5;
+
+impl Gba {
+    fn mode(&self) -> u32 { self.cpsr & 0x1F }
+    fn set_mode(&mut self, mode: u32) {
+        self.cpsr = (self.cpsr & !0x1F) | (mode & 0x1F);
+    }
+    fn flag(&self, f: u32) -> bool { (self.cpsr & f) != 0 }
+    fn set_flag(&mut self, f: u32, v: bool) {
+        if v { self.cpsr |= f; } else { self.cpsr &= !f; }
+    }
+    fn condition(&self, cond: u32) -> bool {
+        let n = self.flag(FLAG_N);
+        let z = self.flag(FLAG_Z);
+        let c = self.flag(FLAG_C);
+        let v = self.flag(FLAG_V);
+        match cond {
+            0x0 => z,
+            0x1 => !z,
+            0x2 => c,
+            0x3 => !c,
+            0x4 => n,
+            0x5 => !n,
+            0x6 => v,
+            0x7 => !v,
+            0x8 => c && !z,
+            0x9 => !c || z,
+            0xA => n == v,
+            0xB => n != v,
+            0xC => !z && (n == v),
+            0xD => z || (n != v),
+            0xE => true,
+            _ => false,
+        }
+    }
+}
+
+// ---- ABI ----
 #[no_mangle]
 pub extern "C" fn emu_init() -> i32 {
     unsafe {
@@ -25,7 +313,36 @@ pub extern "C" fn emu_init() -> i32 {
         ROM_BUF.set_len(0);
         FB = vec![0xFFFF00FF; FRAME_PIXELS];
         AUDIO_BUF = Vec::with_capacity(4096);
+        AUDIO_BUF.clear();
         KEY_STATE = 0;
+        let mut gba = Box::new(Gba {
+            ewram: vec![0u8; EWRAM_SIZE].into_boxed_slice(),
+            iwram: vec![0u8; IWRAM_SIZE].into_boxed_slice(),
+            pal: vec![0u8; PAL_SIZE].into_boxed_slice(),
+            vram: vec![0u8; VRAM_SIZE].into_boxed_slice(),
+            oam: vec![0u8; OAM_SIZE].into_boxed_slice(),
+            io: vec![0u8; IO_SIZE].into_boxed_slice(),
+            bios: bios_bytes().to_vec().into_boxed_slice(),
+            regs: [0; 16],
+            cpsr: 0,
+            spsr_fiq: 0,
+            spsr_irq: 0,
+            spsr_svc: 0,
+            spsr_abt: 0,
+            spsr_und: 0,
+            banked: [[0; 7]; 5],
+            thumb: false,
+            cycles: 0,
+            frame_cycles: 0,
+            prev_cycles: 0,
+            sample_cycles: 0,
+            audio_state: audio::AudioState::default(),
+        });
+        gba.set_mode(MODE_SVC);
+        gba.set_flag(FLAG_I, true);
+        gba.set_flag(FLAG_F, true); // disable FIQ
+        gba.regs[15] = 0;
+        GBA = Some(gba);
         1
     }
 }
@@ -57,6 +374,32 @@ pub extern "C" fn emu_reset() -> i32 {
         FB.fill(0xFFFF00FF);
         AUDIO_BUF.clear();
         KEY_STATE = 0;
+        if let Some(ref mut gba) = GBA {
+            gba.ewram.fill(0);
+            gba.iwram.fill(0);
+            gba.pal.fill(0);
+            gba.vram.fill(0);
+            gba.oam.fill(0);
+            gba.io.fill(0);
+            gba.regs = [0; 16];
+            gba.cpsr = 0;
+            gba.spsr_fiq = 0;
+            gba.spsr_irq = 0;
+            gba.spsr_svc = 0;
+            gba.spsr_abt = 0;
+            gba.spsr_und = 0;
+            gba.banked = [[0; 7]; 5];
+            gba.thumb = false;
+            gba.cycles = 0;
+            gba.frame_cycles = 0;
+            gba.prev_cycles = 0;
+            gba.audio_state = audio::AudioState::default();
+            gba.sample_cycles = 0;
+            gba.set_mode(MODE_SVC);
+            gba.set_flag(FLAG_I, true);
+            gba.set_flag(FLAG_F, true);
+            gba.regs[15] = 0;
+        }
         1
     }
 }
@@ -69,19 +412,8 @@ pub extern "C" fn emu_set_keys(k: u32) {
 #[no_mangle]
 pub extern "C" fn emu_run_frame() {
     unsafe {
-        // Placeholder: produce a color pattern shifting over time
-        static mut C: u32 = 0;
-        C = C.wrapping_add(1);
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                let r = ((x as u32).wrapping_add(C) & 0xFF) as u8;
-                let g = ((y as u32).wrapping_add(C >> 1) & 0xFF) as u8;
-                let b = (C & 0xFF) as u8;
-                FB[y * WIDTH + x] = 0xFF000000 | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32);
-            }
-        }
-        // 32768Hz -> ~512 samples per frame (60fps)
-        AUDIO_BUF.resize(1024, 0);
+        let gba = GBA.as_mut().expect("emu_init not called");
+        gba.run_frame();
     }
 }
 
