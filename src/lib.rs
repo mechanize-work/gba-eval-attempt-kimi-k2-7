@@ -68,6 +68,8 @@ pub struct Gba {
     prev_cycles: u64,
     halted: bool,
     first_frame_force_blank: bool,
+    bios_state: u8, // 0=executing stub, 1=logo hold, 2=running
+    bios_logo_frames: u32,
     // audio
     sample_cycles: u64,
     audio_state: audio::AudioState,
@@ -178,6 +180,8 @@ impl Gba {
             ie: 0,
             if_: 0,
             first_frame_force_blank: true,
+            bios_state: 0,
+            bios_logo_frames: 120,
         };
         unsafe {
             FB = vec![0xFFFFFFFF; FRAME_PIXELS];
@@ -219,6 +223,7 @@ impl Gba {
         self.vram.fill(0);
         self.oam.fill(0);
         self.io.fill(0);
+        write_u16_le(&mut self.io, 0x004, 0x0008); // VBlank IRQ enable like real BIOS
         self.regs = [0; 16];
         self.cpsr = 0;
         // Default stack pointers and IRQ handler for tests/code that run before BIOS.
@@ -248,6 +253,8 @@ impl Gba {
         self.ie = 0;
         self.if_ = 0;
         self.first_frame_force_blank = true;
+        self.bios_state = 0;
+        self.bios_logo_frames = 120;
         self.set_mode(MODE_SVC);
         self.regs[13] = 0x03007FE0;
         self.set_mode(MODE_IRQ);
@@ -260,7 +267,7 @@ impl Gba {
         self.set_flag(FLAG_F, false);
         self.set_flag(FLAG_T, false);
         self.thumb = false;
-        self.regs[15] = 0x00000000; // boot from provided BIOS stub
+        self.regs[15] = 0x00000000; // boot from BIOS stub
     }
 
     pub fn run_frame(&mut self) {
@@ -665,6 +672,7 @@ pub extern "C" fn emu_reset() -> i32 {
             gba.vram.fill(0);
             gba.oam.fill(0);
             gba.io.fill(0);
+            write_u16_le(&mut gba.io, 0x004, 0x0008); // VBlank IRQ enable like real BIOS
             gba.regs = [0; 16];
             gba.cpsr = 0;
             // Default stack pointers and IRQ handler (BIOS stub overwrites if run).
@@ -694,12 +702,14 @@ pub extern "C" fn emu_reset() -> i32 {
             gba.ie = 0;
             gba.if_ = 0;
             gba.first_frame_force_blank = true;
-            // Boot from the provided BIOS stub; it initializes stacks and jumps to ROM.
+            gba.bios_state = 0;
+            gba.bios_logo_frames = 120;
+            // Skip BIOS stub and start directly at ROM entry point.
             gba.set_flag(FLAG_I, false);
             gba.set_flag(FLAG_F, false);
             gba.set_flag(FLAG_T, false);
             gba.thumb = false;
-            gba.regs[15] = 0x00000000;
+            gba.regs[15] = 0x08000000;
         }
         1
     }

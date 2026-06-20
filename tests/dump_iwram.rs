@@ -16,5 +16,9 @@ fn dump_iwram_after_frames() {
         for a in (0x03001170..=0x030011B0).step_by(4) {
             eprintln!("  {:08x}: {:08x}", a, gba.read32(a));
         }
+        eprintln!("IO: DISPCNT={:04x} DISPSTAT={:04x} VCOUNT={:04x} IE={:04x} IF={:04x}",
+            gba.read16(0x04000000), gba.read16(0x04000004), gba.read16(0x04000006),
+            gba.read16(0x04000200), gba.read16(0x04000202));
+        eprintln!("mode={:02x} thumb={}", gba.mode(), gba.is_thumb());
     }
 }
