@@ -48,11 +48,15 @@ mod tests {
             ROM_LEN = 128;
             emu_reset();
             let gba = GBA.as_mut().unwrap();
+            gba.set_flag(FLAG_T, true);
+            gba.thumb = true;
             gba.regs[14] = 0x08000000; // lr return address
             gba.set_pc(0x08000010);
             // step until bx lr or too many
             for _ in 0..20 {
+                let pc = gba.pc();
                 gba.step_cpu();
+                eprintln!("pc={:08x} r0={:08x} r1={:08x} cpsr={:08x}", pc, gba.reg(0), gba.reg(1), gba.cpsr);
                 if gba.pc() == 0x08000000 { break; }
             }
             assert_eq!(gba.reg(0), 0x42);
@@ -66,13 +70,13 @@ mod tests {
             emu_init();
             let rom = &mut ROM_BUF;
             rom.resize(256,0);
-            // func at 0x20: adds r0,r0,#7; bx lr
-            // main at 0x10: movs r0,#5; bl func; bx lr
+            // main at 0x10: movs r0,#5; push {lr}; bl func; pop {pc}
+            // func at 0x1c: adds r0,#7; bx lr
             let code: &[u8] = &[
                 0x05,0x20, // movs r0,#5
-                0xf7,0xf0,0x05,0xf8, // bl #0x08000020 (capstone enc)
-                0x70,0x47, // bx lr
-                0x00,0x00,
+                0x00,0xb5, // push {lr}
+                0x00,0xf0,0x02,0xf8, // bl func
+                0x00,0xbd, // pop {pc}
                 // func
                 0x07,0x30, // adds r0,#7
                 0x70,0x47, // bx lr
@@ -81,10 +85,15 @@ mod tests {
             ROM_LEN = 256;
             emu_reset();
             let gba = GBA.as_mut().unwrap();
-            gba.regs[14] = 0x08000100; // dummy return
+            gba.set_mode(MODE_SYS);
+            gba.set_flag(FLAG_T, true);
+            gba.thumb = true;
+            gba.regs[14] = 0x08000100 | 1; // dummy return
             gba.set_pc(0x08000010);
-            for _ in 0..20 {
+            for _ in 0..30 {
+                let pc = gba.pc();
                 gba.step_cpu();
+                eprintln!("pc={:08x} -> {:08x} r0={} lr={}", pc, gba.pc(), gba.reg(0), gba.reg(14));
                 if gba.pc() == 0x08000100 { break; }
             }
             assert_eq!(gba.pc(), 0x08000100);
@@ -101,18 +110,24 @@ mod tests {
             let code: &[u8] = &[
                 0x01,0x20, // movs r0,#1
                 0x02,0x21, // movs r1,#2
-                0xb5,0x00, // push {lr}
-                0xb4,0x01, // push {r0}
-                0xbc,0x01, // pop {r0}
-                0xbd,0x00, // pop {pc}
+                0x00,0xb5, // push {lr}
+                0x01,0xb4, // push {r0}
+                0x01,0xbc, // pop {r0}
+                0x00,0xbd, // pop {pc}
             ];
             rom[0x10..0x10+code.len()].copy_from_slice(code);
             ROM_LEN = 128;
             emu_reset();
             let gba = GBA.as_mut().unwrap();
+            gba.set_mode(MODE_SYS);
+            gba.thumb = true;
+            gba.set_flag(FLAG_T, true);
             gba.regs[14] = 0x08000050 | 1; // Thumb return address
             gba.set_pc(0x08000010);
             for _ in 0..20 {
+                let pc = gba.pc();
+                let sp = gba.reg(13);
+                eprintln!("pc={:08x} sp={:08x} r0={} r1={} lr={}", pc, sp, gba.reg(0), gba.reg(1), gba.reg(14));
                 gba.step_cpu();
                 if gba.pc() == 0x08000050 { break; }
             }
@@ -142,6 +157,9 @@ mod tests {
             ROM_LEN = 128;
             emu_reset();
             let gba = GBA.as_mut().unwrap();
+            gba.set_mode(MODE_SYS);
+            gba.thumb = true;
+            gba.set_flag(FLAG_T, true);
             gba.regs[14] = 0x08000050 | 1;
             gba.set_pc(0x08000010);
             for _ in 0..20 { gba.step_cpu(); if gba.pc() == 0x08000050 { break; } }

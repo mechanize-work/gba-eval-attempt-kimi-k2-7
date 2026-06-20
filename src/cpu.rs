@@ -52,16 +52,22 @@ impl Gba {
 
     fn step_thumb(&mut self, pc: u32) -> u32 {
         let opcode = self.read16(pc);
+        #[cfg(test)]
+        eprintln!("step_thumb pc={:08x} opcode={:04x} thumb={}", pc, opcode, self.thumb);
         self.regs[15] = pc.wrapping_add(2);
         let op5 = (opcode >> 11) & 0x1F;
         match op5 {
             0b00000..=0b00010 => self.thumb_move_shifted(opcode),
             0b00011 => self.thumb_add_subtract(opcode),
-            0b00100 => self.thumb_add_subtract(opcode),
-            0b00101..=0b00111 => self.thumb_immediate(opcode),
-            0b01000 => self.thumb_alu(opcode),
+            0b00100..=0b00111 => self.thumb_immediate(opcode),
+            0b01000 => {
+                if ((opcode >> 10) & 1) != 0 {
+                    self.thumb_hi_reg_bx(opcode)
+                } else {
+                    self.thumb_alu(opcode)
+                }
+            }
             0b01001 => self.thumb_pc_relative_load(opcode, pc),
-            0b01010 => self.thumb_hi_reg_bx(opcode),
             0b01011 => self.thumb_load_store_reg_offset(opcode),
             0b01100..=0b01101 => self.thumb_load_store_immediate_word_byte(opcode),
             0b01110..=0b01111 => self.thumb_load_store_halfword(opcode),
@@ -408,7 +414,7 @@ impl Gba {
             self.set_flag(FLAG_C, c);
             self.set_flag(FLAG_V, v);
         }
-        if op_type != 0b10 { // MOV and ADD write result; CMP doesn't
+        if op_type != 0b01 { // CMP doesn't write Rd
             self.regs[rd] = result;
         }
         1
@@ -598,13 +604,20 @@ impl Gba {
         let load = ((op >> 11) & 1) != 0;
         let r = ((op >> 8) & 1) != 0;
         let mut reglist = (op & 0xFF) as u32;
-        if r { reglist |= 0x4000; } // LR for push, PC for pop
+        if r { reglist |= if load { 0x8000 } else { 0x4000 }; } // LR for push, PC for pop
         let count = reglist.count_ones();
         if load {
             let mut addr = self.regs[13];
             for r in 0..16 {
                 if reglist & (1 << r) != 0 {
-                    self.regs[r] = self.read32(addr);
+                    let val = self.read32(addr);
+                    if r == 15 {
+                        self.thumb = (val & 1) != 0;
+                        self.set_flag(FLAG_T, self.thumb);
+                        self.regs[15] = val & !1;
+                    } else {
+                        self.regs[r] = val;
+                    }
                     addr = addr.wrapping_add(4);
                 }
             }
