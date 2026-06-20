@@ -329,24 +329,34 @@ impl Gba {
     }
 
     fn render_bios_logo(&mut self) {
+        let frames = self.bios_logo_frames;
         unsafe {
-            FB.fill(0xFFFFFFFF);
+            if frames >= 20 {
+                // First frame: white screen like real BIOS before logo appears.
+                FB.fill(0xFFFFFFFF);
+                return;
+            }
+            // Black background for the logo/content frames.
+            FB.fill(0xFF000000);
         }
-        let logo_offset = 0x88C;
-        if logo_offset + 96 > BIOS_SIZE { return; }
-        let logo_y = 152usize;
-        let logo_x = 72usize;
-        let logo_w = 96usize;
-        let logo_h = 8usize;
-        for row in 0..logo_h {
-            for byte in 0..(logo_w / 8) {
-                let b = self.bios[logo_offset + row * 12 + byte];
-                for bit in 0..8 {
-                    if (b >> (7 - bit)) & 1 != 0 {
-                        let x = logo_x + byte * 8 + bit;
-                        let y = logo_y + row;
-                        if x < WIDTH && y < HEIGHT {
-                            unsafe { FB[y * WIDTH + x] = 0xFF0000FF; }
+        if frames <= 17 {
+            // Draw the Nintendo logo using the tile data in the BIOS stub.
+            let logo_offset = 0x88C;
+            if logo_offset + 96 > BIOS_SIZE { return; }
+            let logo_y = 152usize;
+            let logo_x = 72usize;
+            let logo_w = 96usize;
+            let logo_h = 8usize;
+            for row in 0..logo_h {
+                for byte in 0..(logo_w / 8) {
+                    let b = self.bios[logo_offset + row * 12 + byte];
+                    for bit in 0..8 {
+                        if (b >> (7 - bit)) & 1 != 0 {
+                            let x = logo_x + byte * 8 + bit;
+                            let y = logo_y + row;
+                            if x < WIDTH && y < HEIGHT {
+                                unsafe { FB[y * WIDTH + x] = 0xFF0000FF; }
+                            }
                         }
                     }
                 }
