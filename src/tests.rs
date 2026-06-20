@@ -282,6 +282,46 @@ mod tests {
     }
 
     #[test]
+    fn test_arm_iwram_clear_loop() {
+        unsafe {
+            let _guard = test_lock();
+            emu_init();
+            let rom = &mut ROM_BUF;
+            rom.resize(128,0);
+            let code: &[u8] = &[
+                0x00,0x20,0xa0,0xe3, // mov r2,#0
+                0x02,0x30,0xa0,0xe1, // mov r3,r2
+                // loop
+                0x01,0x20,0x82,0xe2, // add r2,r2,#1
+                0x20,0x00,0x52,0xe3, // cmp r2,#0x20
+                0x10,0x30,0x80,0xe5, // str r3,[r0,#0x10]
+                0x14,0x30,0x80,0xe5, // str r3,[r0,#0x14]
+                0x18,0x30,0x80,0xe5, // str r3,[r0,#0x18]
+                0x24,0x00,0x80,0xe2, // add r0,r0,#0x24
+                0xf7,0xff,0xff,0x1a, // bne loop
+                0x0e,0xf0,0xa0,0xe1, // mov pc, lr
+            ];
+            rom[0x10..0x10+code.len()].copy_from_slice(code);
+            ROM_LEN = 128;
+            emu_reset();
+            let gba = GBA.as_mut().unwrap();
+            gba.set_mode(MODE_SYS);
+            gba.set_flag(FLAG_T, false);
+            gba.thumb = false;
+            gba.regs[14] = 0x08000050;
+            gba.set_pc(0x08000010);
+            for i in 0..5000 {
+                gba.step_cpu();
+                if gba.pc() == 0x08000050 {
+                    eprintln!("returned after {} steps", i);
+                    break;
+                }
+            }
+            assert_eq!(gba.pc(), 0x08000050);
+            assert_eq!(gba.reg(2), 0x20);
+        }
+    }
+
     fn test_arm_cmp_bne_loop() {
         unsafe {
             let _guard = test_lock();

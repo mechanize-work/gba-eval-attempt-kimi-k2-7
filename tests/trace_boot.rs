@@ -14,7 +14,7 @@ fn trace_anguna_boot() {
         eprintln!("reset pc={:08x} mode={:02x} thumb={}", gba.pc(), gba.mode(), gba.is_thumb());
         // dump IWRAM code once we reach it
         let mut dumped = false;
-        for i in 0..500000 {
+        for i in 0..5_000_000 {
             let pc = gba.pc();
             let thumb = gba.is_thumb();
             let sp = gba.reg(13);
@@ -22,7 +22,7 @@ fn trace_anguna_boot() {
             let sp = gba.reg(13);
             gba.step_cpu();
             let npc = gba.pc();
-            let in_range = i < 150 || (0x180 <= pc && pc <= 0x1b0) || (0x5a0 <= pc && pc <= 0x5c0) || (0x410 <= pc && pc <= 0x460) || (0x03001100 <= pc && pc <= 0x030011c0);
+            let in_range = i < 150 || (0x180 <= pc && pc <= 0x1b0) || (0x5a0 <= pc && pc <= 0x5c0) || (0x410 <= pc && pc <= 0x460) || (0x03001100 <= pc && pc <= 0x030011c0) || (0x030046b0 <= pc && pc <= 0x030046d0);
             if !dumped && (pc >> 24) == 0x03 && pc >= 0x03001000 {
                 dumped = true;
                 eprintln!("IWRAM code at 0x03001170:");
