@@ -68,6 +68,7 @@ pub struct Gba {
     prev_cycles: u64,
     halted: bool,
     bios_state: u8, // 0=executing stub, 2=running
+    boot_frame: bool,
 
     // audio
     sample_cycles: u64,
@@ -191,6 +192,7 @@ impl Gba {
             ie: 0,
             if_: 0,
             bios_state: 0,
+            boot_frame: true,
         };
         // reset() will fill banked stack pointers; ensure reset() is called after construction.
         unsafe {
@@ -314,6 +316,7 @@ impl Gba {
         if timer_cycles_acc > 0 {
             self.tick_timers(timer_cycles_acc);
         }
+        self.boot_frame = false;
     }
 
     pub fn request_interrupt(&mut self, bit: u32) {
@@ -626,6 +629,7 @@ pub extern "C" fn emu_init() -> i32 {
             ie: 0,
             if_: 0,
             bios_state: 0,
+            boot_frame: true,
         });
         // Initialize banked stack pointers as the real BIOS does.
         gba.set_mode(MODE_SVC);
@@ -713,6 +717,7 @@ pub extern "C" fn emu_reset() -> i32 {
             gba.ie = 0;
             gba.if_ = 0;
             gba.bios_state = 0;
+            gba.boot_frame = true;
             // Boot from the provided BIOS stub; after it hands over we render logo.
             gba.set_flag(FLAG_I, false);
             gba.set_flag(FLAG_F, false);

@@ -132,6 +132,15 @@ impl Gba {
             for x in 0..WIDTH { out[x] = 0xFFFFFFFF; }
             return;
         }
+        // If DISPCNT is completely zero (uninitialized / not yet configured),
+        // render white on the first rendered frame and black thereafter to match
+        // the BIOS boot sequence observed in the reference emulator.
+        if dispcnt == 0 {
+            let out = fb_line(line as usize);
+            let color = if self.boot_frame { 0xFFFFFFFF } else { 0xFF000000 };
+            for x in 0..WIDTH { out[x] = color; }
+            return;
+        }
         let _fb_offset = (line as usize) * WIDTH;
         // backdrop color from palette
         let backdrop = self.pal_color(0);

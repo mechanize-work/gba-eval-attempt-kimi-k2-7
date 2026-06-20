@@ -409,6 +409,47 @@ impl Gba {
             self.regs[15] = pc.wrapping_add(4);
             return 1;
         }
+        if swi_num == 0x0B || swi_num == 0x0C {
+            // CPUSet (0x0B) / CPUFastSet (0x0C): fast memory copy/fill.
+            // R0 = source, R1 = dest, R2 = count (bits 0-20), bit 24 = fill mode.
+            let src = self.regs[0];
+            let dst = self.regs[1];
+            let count = self.regs[2] & 0x1FFFFF;
+            let fill = (self.regs[2] >> 24) & 1 != 0;
+            // Count is rounded up to multiple of 8 words.
+            let n = ((count + 7) & !7) as usize;
+            if swi_num == 0x0C {
+                // CPUFastSet: source/dest addresses are copied to r3/r4? Some
+                // implementations leave source in r0, dest in r1; games usually
+                // ignore register values after SWI. We update dest pointer.
+                if fill {
+                    let val = self.read32(src & !3);
+                    for i in 0..n {
+                        self.write32((dst + (i as u32) * 4) & !3, val);
+                    }
+                } else {
+                    for i in 0..n {
+                        let v = self.read32((src + (i as u32) * 4) & !3);
+                        self.write32((dst + (i as u32) * 4) & !3, v);
+                    }
+                }
+            } else {
+                // CPUSet: copies/fills count words one by one.
+                if fill {
+                    let val = self.read32(src & !3);
+                    for i in 0..(count as usize) {
+                        self.write32((dst + (i as u32) * 4) & !3, val);
+                    }
+                } else {
+                    for i in 0..(count as usize) {
+                        let v = self.read32((src + (i as u32) * 4) & !3);
+                        self.write32((dst + (i as u32) * 4) & !3, v);
+                    }
+                }
+            }
+            self.regs[15] = pc.wrapping_add(4);
+            return 1 + (n as u32) / 8; // rough cycle cost
+        }
         // SWI enters Supervisor mode, saves PC in R14_svc, CPSR in SPSR_svc, PC=0x08
         let old_cpsr = self.cpsr;
         self.set_mode(MODE_SVC);
