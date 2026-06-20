@@ -443,25 +443,29 @@ impl Gba {
     }
 
     fn thumb_hi_reg_bx(&mut self, op: u16) -> u32 {
+        let op_type = (op >> 8) & 0x3;
+        if op_type == 0b11 {
+            // BX Rm: register number is in bits 6-3.
+            let rs = ((op >> 3) & 0xF) as usize;
+            let target = self.regs[rs];
+            self.thumb = (target & 1) != 0;
+            self.set_flag(FLAG_T, self.thumb);
+            self.regs[15] = target & !1;
+            return 1;
+        }
         let h1 = (op >> 7) & 1;
         let h2 = (op >> 6) & 1;
         let rd = ((op & 0x7) as usize) | ((h1 as usize) << 3);
         let rs = (((op >> 3) & 0x7) as usize) | ((h2 as usize) << 3);
-        let op_type = (op >> 8) & 0x3;
         match op_type {
             0b00 => { self.regs[rd] = self.regs[rd].wrapping_add(self.regs[rs]); }
-            0b01 => { self.regs[rd] = self.regs[rs]; }
-            0b10 => {
+            0b01 => {
                 let val = self.regs[rs];
                 self.set_flag(FLAG_Z, val == 0);
                 self.set_flag(FLAG_N, (val >> 31) & 1 != 0);
+                // CMP does not write Rd
             }
-            0b11 => {
-                let target = self.regs[rs];
-                self.thumb = (target & 1) != 0;
-                self.set_flag(FLAG_T, self.thumb);
-                self.regs[15] = target & !1;
-            }
+            0b10 => { self.regs[rd] = self.regs[rs]; }
             _ => {}
         }
         1
