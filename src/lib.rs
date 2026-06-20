@@ -135,9 +135,19 @@ impl Gba {
             cpu_cycles_acc += c as u64;
             self.ppu_advance(c);
             self.tick_timers(c);
-            // Audio sample generation: timer0 clocks FIFO A at 16.78 MHz / (2^prescale / reload)
+            // Audio sample generation: generate samples based on timer0 FIFO clock rate.
+            // Approximate 65536 timer ticks per sample at timer reload 0.
             self.audio_state.sample_accum += c as u64;
-            // audio generation stub
+            while self.audio_state.sample_accum >= 512 {
+                self.audio_state.sample_accum -= 512;
+                let (l, r) = self.audio_sample();
+                unsafe {
+                    if AUDIO_BUF.len() < 8192 {
+                        AUDIO_BUF.push(l);
+                        AUDIO_BUF.push(r);
+                    }
+                }
+            }
         }
     }
 

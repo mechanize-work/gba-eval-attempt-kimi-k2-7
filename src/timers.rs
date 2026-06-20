@@ -55,8 +55,15 @@ impl Gba {
                     self.request_interrupt(3 + i as u32);
                 }
                 if i < 2 {
-                    // Direct Sound FIFO timer request
-                    // Timer 0/1 clock FIFO A/B
+                    // Direct Sound FIFO timer request: each timer overflow clocks its FIFO.
+                    self.audio_state.sample_accum += 1;
+                    if i == 0 {
+                        // FIFO A pop
+                        let _ = self.fifo_pop(0);
+                    } else {
+                        // FIFO B pop
+                        let _ = self.fifo_pop(1);
+                    }
                 }
             }
         }

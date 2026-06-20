@@ -140,6 +140,27 @@ mod tests {
     }
 
     #[test]
+    fn test_fifo_push_pop() {
+        unsafe {
+            let _guard = test_lock();
+            emu_init();
+            emu_reset();
+            let gba = GBA.as_mut().unwrap();
+            gba.fifo_push(0, 10);
+            gba.fifo_push(0, 20);
+            gba.fifo_push(1, -5);
+            assert_eq!(gba.fifo_pop(0), 10);
+            assert_eq!(gba.fifo_pop(0), 20);
+            assert_eq!(gba.fifo_pop(1), -5);
+            // wrap-around fill
+            for i in 0..35 {
+                gba.fifo_push(0, i as i8);
+            }
+            assert_eq!(gba.fifo_pop(0), 3);
+        }
+    }
+
+    #[test]
     fn test_thumb_push_pop() {
         unsafe {
             let _guard = test_lock();
@@ -287,6 +308,66 @@ mod tests {
             gba.set_pc(0x08000010);
             for _ in 0..50 { gba.step_cpu(); if gba.pc() == 0x08000050 { break; } }
             assert_eq!(gba.reg(2), 5);
+        }
+    }
+
+    #[test]
+    fn test_arm_mla() {
+        unsafe {
+            let _guard = test_lock();
+            emu_init();
+            let rom = &mut ROM_BUF;
+            rom.resize(128,0);
+            // mov r0,#7; mov r1,#6; mov r3,#5; mla r2,r0,r1,r3; mov pc,lr
+            let code: &[u8] = &[
+                0x07,0x00,0xa0,0xe3, // mov r0, #7
+                0x06,0x10,0xa0,0xe3, // mov r1, #6
+                0x05,0x30,0xa0,0xe3, // mov r3, #5
+                0x90,0x31,0x22,0xe0, // mla r2, r0, r1, r3
+                0x0e,0xf0,0xa0,0xe1, // mov pc, lr
+            ];
+            rom[0x10..0x10+code.len()].copy_from_slice(code);
+            ROM_LEN = 128;
+            emu_reset();
+            let gba = GBA.as_mut().unwrap();
+            gba.set_mode(MODE_SYS);
+            gba.set_flag(FLAG_T, false);
+            gba.thumb = false;
+            gba.regs[14] = 0x08000050;
+            gba.set_pc(0x08000010);
+            for _ in 0..20 { gba.step_cpu(); if gba.pc() == 0x08000050 { break; } }
+            assert_eq!(gba.reg(2), 47);
+        }
+    }
+
+    #[test]
+    fn test_arm_umull() {
+        unsafe {
+            let _guard = test_lock();
+            emu_init();
+            let rom = &mut ROM_BUF;
+            rom.resize(128,0);
+            // mov r0,#1; lsl r0,#16; mov r1,#1; lsl r1,#16; umulls r2,r3,r0,r1; mov pc,lr
+            let code: &[u8] = &[
+                0x01,0x00,0xa0,0xe3, // mov r0, #1
+                0x00,0x08,0xa0,0xe1, // mov r0, r0, lsl #16
+                0x01,0x10,0xa0,0xe3, // mov r1, #1
+                0x01,0x18,0xa0,0xe1, // mov r1, r1, lsl #16
+                0x90,0x21,0x83,0xe0, // umull r2, r3, r0, r1
+                0x0e,0xf0,0xa0,0xe1, // mov pc, lr
+            ];
+            rom[0x10..0x10+code.len()].copy_from_slice(code);
+            ROM_LEN = 128;
+            emu_reset();
+            let gba = GBA.as_mut().unwrap();
+            gba.set_mode(MODE_SYS);
+            gba.set_flag(FLAG_T, false);
+            gba.thumb = false;
+            gba.regs[14] = 0x08000050;
+            gba.set_pc(0x08000010);
+            for _ in 0..20 { gba.step_cpu(); if gba.pc() == 0x08000050 { break; } }
+            assert_eq!(gba.reg(2), 0);
+            assert_eq!(gba.reg(3), 1);
         }
     }
 

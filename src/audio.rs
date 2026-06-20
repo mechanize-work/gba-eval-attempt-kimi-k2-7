@@ -55,4 +55,15 @@ impl Gba {
         *count -= 1;
         s
     }
+
+    /// Generate one stereo sample (left,right) from the current FIFO tips.
+    pub fn audio_sample(&self) -> (i16, i16) {
+        let state = &self.audio_state;
+        let a = if state.count_a > 0 { state.fifo_a[state.read_a] as i16 } else { 0 };
+        let b = if state.count_b > 0 { state.fifo_b[state.read_b] as i16 } else { 0 };
+        // GBA direct sound: FIFO A -> both channels, FIFO B -> both channels, volume controlled by SOUNDCNT_H.
+        // Simplification: mix both FIFOs equally.
+        let sample = a.saturating_add(b);
+        (sample, sample)
+    }
 }

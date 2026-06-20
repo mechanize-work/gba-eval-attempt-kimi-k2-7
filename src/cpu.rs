@@ -204,9 +204,12 @@ impl Gba {
             } else {
                 let mut result = a.wrapping_mul(b);
                 if accumulate {
+                    // MLA accumulates from Rn, not Rs/Rm; Rn field is bits 12-15.
                     let acc = if rn_mul == 15 { pc.wrapping_add(8) } else { self.regs[rn_mul] };
                     result = result.wrapping_add(acc);
                 }
+                // ARM multiply: Rd = Rm * Rs; the "Rd" field for MUL/MLA is bits 16-19,
+                // while Rn (bits 12-15) is the accumulator. Write result to Rd (rd_mul).
                 self.regs[rd_mul] = result;
                 if s {
                     self.set_flag(FLAG_Z, result == 0);
