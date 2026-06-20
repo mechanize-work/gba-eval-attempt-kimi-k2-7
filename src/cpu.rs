@@ -442,8 +442,8 @@ impl Gba {
         let rd = ((op >> 8) & 0x7) as usize;
         let offset = ((op & 0xFF) as u32) << 2;
         let addr = (pc.wrapping_add(4) & !3).wrapping_add(offset);
-        println!("LDR rd={} pc={:08x} offset={:x} addr={:08x} val={:08x}", rd, pc, offset, addr, self.read32(addr));
-        self.regs[rd] = self.read32(addr);
+        let val = self.read32(addr);
+        self.regs[rd] = val;
         1
     }
 
