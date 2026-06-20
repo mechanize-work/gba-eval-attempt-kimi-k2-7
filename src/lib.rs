@@ -27,16 +27,18 @@ const VRAM_SIZE: usize = 96 * 1024;
 const OAM_SIZE: usize = 1024;
 const IO_SIZE: usize = 1024; // mirrored region
 
-static mut ROM_BUF: Vec<u8> = Vec::new();
-static mut ROM_LEN: usize = 0;
-static mut FB: Vec<u32> = Vec::new();
-static mut AUDIO_BUF: Vec<i16> = Vec::new();
-
 pub(crate) unsafe fn fb() -> &'static mut [u32] { &mut FB }
 pub(crate) unsafe fn audio_buf() -> &'static mut Vec<i16> { &mut AUDIO_BUF }
-static mut KEY_STATE: u32 = 0;
 
-// Static system state stored as raw pointers to heap to avoid huge statics.
+pub static mut ROM_BUF: Vec<u8> = Vec::new();
+pub static mut ROM_LEN: usize = 0;
+pub static mut FB: Vec<u32> = Vec::new();
+pub static mut AUDIO_BUF: Vec<i16> = Vec::new();
+pub static mut KEY_STATE: u32 = 0;
+
+// internal static GBA hidden (pub so tests/integration can inspect)
+pub static mut GBA: Option<Box<Gba>> = None;
+
 struct Gba {
     ewram: Box<[u8]>,
     iwram: Box<[u8]>,
@@ -64,8 +66,6 @@ struct Gba {
     sample_cycles: u64,
     audio_state: audio::AudioState,
 }
-
-static mut GBA: Option<Box<Gba>> = None;
 
 fn with_gba<F, R>(f: F) -> R
 where F: FnOnce(&mut Gba) -> R {
@@ -172,7 +172,7 @@ impl Gba {
             _ => 0,
         }
     }
-    fn read32(&mut self, addr: u32) -> u32 {
+    fn read32_internal(&mut self, addr: u32) -> u32 {
         let a = addr & !3;
         match a >> 24 {
             0x00 => {
@@ -271,6 +271,12 @@ const FLAG_F: u32 = 1 << 6;
 const FLAG_T: u32 = 1 << 5;
 
 impl Gba {
+    pub fn pc(&self) -> u32 { self.regs[15] }
+    pub fn set_pc(&mut self, v: u32) { self.regs[15] = v }
+    pub fn reg(&self, n: usize) -> u32 { self.regs[n] }
+    pub fn is_thumb(&self) -> bool { self.thumb }
+    pub fn read32(&mut self, addr: u32) -> u32 { self.read32_internal(addr) }
+
     fn mode(&self) -> u32 { self.cpsr & 0x1F }
     fn set_mode(&mut self, mode: u32) {
         self.cpsr = (self.cpsr & !0x1F) | (mode & 0x1F);
