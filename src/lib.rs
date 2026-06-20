@@ -523,7 +523,7 @@ impl Gba {
             self.thumb = (self.cpsr & FLAG_T) != 0;
         }
     }
-    fn flag(&self, f: u32) -> bool { (self.cpsr & f) != 0 }
+    pub fn flag(&self, f: u32) -> bool { (self.cpsr & f) != 0 }
     fn set_flag(&mut self, f: u32, v: bool) {
         if v { self.cpsr |= f; } else { self.cpsr &= !f; }
     }
