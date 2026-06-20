@@ -100,13 +100,23 @@ fn write_u16_le(p: &mut [u8], addr: usize, v: u16) {
     p[addr..addr+2].copy_from_slice(&b);
 }
 
+const KEYINPUT: usize = 0x130;
+const KEYCNT: usize = 0x132;
+
 fn read_io8(gba: &Gba, addr: usize) -> u8 {
     gba.io[addr]
 }
 fn read_io16(gba: &Gba, addr: usize) -> u16 {
+    if (addr & !1) == KEYINPUT {
+        // keys active-low; KEY_STATE is active-high
+        return !(unsafe { KEY_STATE } as u16) & 0x3FF;
+    }
     read_u16_le(&gba.io, addr)
 }
 fn read_io32(gba: &Gba, addr: usize) -> u32 {
+    if (addr & !3) == KEYINPUT {
+        return (!(unsafe { KEY_STATE } as u32) & 0x3FF) | ((read_u16_le(&gba.io, KEYCNT) as u32) << 16);
+    }
     read_u32_le(&gba.io, addr)
 }
 fn write_io8(gba: &mut Gba, addr: usize, v: u8) {
@@ -133,7 +143,114 @@ fn write_io32(gba: &mut Gba, addr: usize, v: u32) {
 
 // ---- memory bus ----
 impl Gba {
-    fn run_frame(&mut self) {
+    pub fn new() -> Gba {
+        unsafe {
+            ROM_BUF = Vec::with_capacity(ROM_MAX);
+            ROM_BUF.set_len(0);
+        }
+        let mut gba = Gba {
+            ewram: vec![0u8; EWRAM_SIZE].into_boxed_slice(),
+            iwram: vec![0u8; IWRAM_SIZE].into_boxed_slice(),
+            sram: vec![0u8; SRAM_SIZE].into_boxed_slice(),
+            pal: vec![0u8; PAL_SIZE].into_boxed_slice(),
+            vram: vec![0u8; VRAM_SIZE].into_boxed_slice(),
+            oam: vec![0u8; OAM_SIZE].into_boxed_slice(),
+            io: vec![0u8; IO_SIZE].into_boxed_slice(),
+            bios: bios_bytes().to_vec().into_boxed_slice(),
+            regs: [0; 16],
+            cpsr: 0,
+            spsr_fiq: 0,
+            spsr_irq: 0,
+            spsr_svc: 0,
+            spsr_abt: 0,
+            spsr_und: 0,
+            banked: [[0; 7]; 5],
+            usr_r13: 0,
+            usr_r14: 0,
+            thumb: false,
+            cycles: 0,
+            frame_cycles: 0,
+            prev_cycles: 0,
+            halted: false,
+            sample_cycles: 0,
+            audio_state: audio::AudioState::default(),
+            ie: 0,
+            if_: 0,
+        };
+        unsafe {
+            FB = vec![0xFFFF00FF; FRAME_PIXELS];
+        }
+        gba.reset();
+        gba
+    }
+
+    pub fn load_rom(&mut self, rom: &[u8]) {
+        unsafe {
+            if ROM_BUF.capacity() < ROM_MAX {
+                ROM_BUF.reserve(ROM_MAX - ROM_BUF.capacity());
+            }
+            let len = rom.len().min(ROM_MAX);
+            ROM_BUF.set_len(len);
+            ROM_BUF[..len].copy_from_slice(rom);
+            ROM_LEN = len;
+        }
+        self.reset();
+    }
+
+    pub fn framebuffer(&self) -> &[u8] {
+        unsafe {
+            std::slice::from_raw_parts(FB.as_ptr() as *const u8, FB.len() * 4)
+        }
+    }
+
+    pub fn reset(&mut self) {
+        unsafe {
+            FB.fill(0xFFFF00FF);
+            AUDIO_BUF.clear();
+            KEY_STATE = 0;
+        }
+        self.ewram.fill(0);
+        self.iwram.fill(0);
+        self.sram.fill(0);
+        self.pal.fill(0);
+        self.vram.fill(0);
+        self.oam.fill(0);
+        self.io.fill(0);
+        self.regs = [0; 16];
+        self.cpsr = 0;
+        self.spsr_fiq = 0;
+        self.spsr_irq = 0;
+        self.spsr_svc = 0;
+        self.spsr_abt = 0;
+        self.spsr_und = 0;
+        self.banked = [[0; 7]; 5];
+        self.usr_r13 = 0;
+        self.usr_r14 = 0;
+        self.thumb = false;
+        self.cycles = 0;
+        self.frame_cycles = 0;
+        self.prev_cycles = 0;
+        self.halted = false;
+        self.audio_state = audio::AudioState::default();
+        self.sample_cycles = 0;
+        self.ie = 0;
+        self.if_ = 0;
+        self.set_mode(MODE_SVC);
+        self.regs[13] = 0x03007FE0;
+        self.set_mode(MODE_IRQ);
+        self.regs[13] = 0x03007FA0;
+        self.set_mode(MODE_SYS);
+        self.regs[13] = 0x03007F00;
+        write_u32_le(&mut self.iwram, 0x7F00, 0xe25ef004);
+        write_u32_le(&mut self.iwram, 0x7FFC, 0x03007F00);
+        self.set_flag(FLAG_I, false);
+        self.set_flag(FLAG_F, false);
+        self.set_flag(FLAG_T, false);
+        self.thumb = false;
+        self.regs[15] = 0x08000000;
+    }
+
+    pub fn run_frame(&mut self) {
         let target_cycles: u64 = 280_896;
         let mut cpu_cycles_acc = 0u64;
         let mut timer_cycles_acc = 0u32;
