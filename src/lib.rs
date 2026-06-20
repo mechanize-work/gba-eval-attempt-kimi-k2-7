@@ -70,6 +70,9 @@ pub struct Gba {
     // audio
     sample_cycles: u64,
     audio_state: audio::AudioState,
+    // interrupt cache
+    ie: u16,
+    if_: u16,
 }
 
 fn with_gba<F, R>(f: F) -> R
@@ -111,6 +114,8 @@ fn write_io8(gba: &mut Gba, addr: usize, v: u8) {
 }
 fn write_io16(gba: &mut Gba, addr: usize, v: u16) {
     write_u16_le(&mut gba.io, addr, v);
+    if addr == 0x200 { gba.ie = v; }
+    if addr == 0x202 { gba.if_ = v; }
     // DMA trigger on control register enable
     if (addr & !1) == 0x0BA || (addr & !1) == 0x0C6 || (addr & !1) == 0x0D2 || (addr & !1) == 0x0DE {
         gba.run_dma(0);
@@ -118,6 +123,8 @@ fn write_io16(gba: &mut Gba, addr: usize, v: u16) {
 }
 fn write_io32(gba: &mut Gba, addr: usize, v: u32) {
     write_u32_le(&mut gba.io, addr, v);
+    if addr == 0x200 { gba.ie = v as u16; }
+    if addr == 0x202 { gba.if_ = v as u16; }
     // DMA trigger on control register enable (32-bit write covers control halfword)
     if (addr & !1) == 0x0BA || (addr & !1) == 0x0C6 || (addr & !1) == 0x0D2 || (addr & !1) == 0x0DE {
         gba.run_dma(0);
@@ -152,8 +159,8 @@ impl Gba {
     }
 
     pub fn request_interrupt(&mut self, bit: u32) {
-        let if_ = read_u16_le(&self.io, 0x202) | (1 << bit);
-        write_u16_le(&mut self.io, 0x202, if_);
+        self.if_ |= 1 << bit;
+        write_u16_le(&mut self.io, 0x202, self.if_);
     }
 
     #[inline(always)]
@@ -456,6 +463,8 @@ pub extern "C" fn emu_init() -> i32 {
             halted: false,
             sample_cycles: 0,
             audio_state: audio::AudioState::default(),
+            ie: 0,
+            if_: 0,
         });
         // Initialize banked stack pointers as the real BIOS does.
         gba.set_mode(MODE_SVC);
@@ -531,6 +540,8 @@ pub extern "C" fn emu_reset() -> i32 {
             gba.halted = false;
             gba.audio_state = audio::AudioState::default();
             gba.sample_cycles = 0;
+            gba.ie = 0;
+            gba.if_ = 0;
             // Skip BIOS boot: start directly at ROM entry point in SYSTEM mode.
             // Re-initialize banked stack pointers.
             gba.set_mode(MODE_SVC);

@@ -5,8 +5,8 @@ impl Gba {
     pub fn step_cpu(&mut self) -> u32 {
         // Interrupt dispatch / wake from halt
         if !self.flag(FLAG_I) {
-            let ie = self.read16(0x04000200);
-            let if_ = self.read16(0x04000202);
+            let ie = self.ie;
+            let if_ = self.if_;
             if ie & if_ & 0x3FFF != 0 {
                 self.halted = false;
                 let pc = self.regs[15];
