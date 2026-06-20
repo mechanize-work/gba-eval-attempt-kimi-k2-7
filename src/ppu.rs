@@ -126,8 +126,8 @@ impl Gba {
     fn render_scanline(&mut self, line: u32) {
         let dispcnt = self.disp_cnt();
         let mode = dispcnt & 0x7;
-        // If the display is forced blank or no layers are enabled, the screen is white.
-        if (dispcnt & 0x80) != 0 || (dispcnt & 0x1F00) == 0 {
+        // If the display is forced blank, the screen is white.
+        if (dispcnt & 0x80) != 0 || self.first_frame_force_blank {
             let out = fb_line(line as usize);
             for x in 0..WIDTH { out[x] = 0xFFFFFFFF; }
             return;

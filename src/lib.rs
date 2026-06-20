@@ -67,6 +67,7 @@ pub struct Gba {
     frame_cycles: u32,
     prev_cycles: u64,
     halted: bool,
+    first_frame_force_blank: bool,
     // audio
     sample_cycles: u64,
     audio_state: audio::AudioState,
@@ -176,6 +177,7 @@ impl Gba {
             audio_state: audio::AudioState::default(),
             ie: 0,
             if_: 0,
+            first_frame_force_blank: true,
         };
         unsafe {
             FB = vec![0xFFFFFFFF; FRAME_PIXELS];
@@ -245,6 +247,7 @@ impl Gba {
         self.sample_cycles = 0;
         self.ie = 0;
         self.if_ = 0;
+        self.first_frame_force_blank = true;
         self.set_mode(MODE_SVC);
         self.regs[13] = 0x03007FE0;
         self.set_mode(MODE_IRQ);
@@ -291,6 +294,7 @@ impl Gba {
         if timer_cycles_acc > 0 {
             self.tick_timers(timer_cycles_acc);
         }
+        self.first_frame_force_blank = false;
     }
 
     pub fn request_interrupt(&mut self, bit: u32) {
@@ -602,6 +606,7 @@ pub extern "C" fn emu_init() -> i32 {
             audio_state: audio::AudioState::default(),
             ie: 0,
             if_: 0,
+            first_frame_force_blank: true,
         });
         // Initialize banked stack pointers as the real BIOS does.
         gba.set_mode(MODE_SVC);
@@ -688,6 +693,7 @@ pub extern "C" fn emu_reset() -> i32 {
             gba.sample_cycles = 0;
             gba.ie = 0;
             gba.if_ = 0;
+            gba.first_frame_force_blank = true;
             // Boot from the provided BIOS stub; it initializes stacks and jumps to ROM.
             gba.set_flag(FLAG_I, false);
             gba.set_flag(FLAG_F, false);
