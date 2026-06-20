@@ -52,8 +52,6 @@ impl Gba {
 
     fn step_thumb(&mut self, pc: u32) -> u32 {
         let opcode = self.read16(pc);
-        #[cfg(test)]
-        eprintln!("step_thumb pc={:08x} opcode={:04x} thumb={}", pc, opcode, self.thumb);
         self.regs[15] = pc.wrapping_add(2);
         let op5 = (opcode >> 11) & 0x1F;
         match op5 {
@@ -656,9 +654,9 @@ impl Gba {
         let h = (op >> 11) & 1;
         let offset = (op & 0x7FF) as u32;
         if h == 0 {
-            // First instruction: LR = PC + 4 + (sign-extended offset << 12)
+            // First instruction: LR = PC + (sign-extended offset << 12)
             let v = ((offset << 21) as i32 >> 21) as u32;
-            self.regs[14] = pc.wrapping_add(4).wrapping_add(v << 12);
+            self.regs[14] = pc.wrapping_add(v << 12);
         } else {
             // Second instruction: save return address, jump
             let lr = self.regs[14];

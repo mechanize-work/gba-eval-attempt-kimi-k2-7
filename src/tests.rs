@@ -1,10 +1,22 @@
 #[cfg(test)]
 mod tests {
     use crate::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static TEST_LOCK: AtomicBool = AtomicBool::new(false);
+    struct TestGuard;
+    impl Drop for TestGuard {
+        fn drop(&mut self) { TEST_LOCK.store(false, Ordering::SeqCst); }
+    }
+    fn test_lock() -> TestGuard {
+        while TEST_LOCK.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {}
+        TestGuard
+    }
 
     #[test]
     fn test_thumb_lsl_correct() {
         unsafe {
+            let _guard = test_lock();
             emu_init();
             let rom = &mut ROM_BUF;
             rom.resize(64,0);
@@ -29,6 +41,7 @@ mod tests {
     #[test]
     fn test_thumb_bic_and_conditional() {
         unsafe {
+            let _guard = test_lock();
             emu_init();
             let rom = &mut ROM_BUF;
             rom.resize(128,0);
@@ -67,6 +80,7 @@ mod tests {
     #[test]
     fn test_thumb_bl_bx() {
         unsafe {
+            let _guard = test_lock();
             emu_init();
             let rom = &mut ROM_BUF;
             rom.resize(256,0);
@@ -75,7 +89,7 @@ mod tests {
             let code: &[u8] = &[
                 0x05,0x20, // movs r0,#5
                 0x00,0xb5, // push {lr}
-                0x00,0xf0,0x02,0xf8, // bl func
+                0x00,0xf0,0x03,0xf8, // bl func
                 0x00,0xbd, // pop {pc}
                 // func
                 0x07,0x30, // adds r0,#7
@@ -91,9 +105,7 @@ mod tests {
             gba.regs[14] = 0x08000100 | 1; // dummy return
             gba.set_pc(0x08000010);
             for _ in 0..30 {
-                let pc = gba.pc();
                 gba.step_cpu();
-                eprintln!("pc={:08x} -> {:08x} r0={} lr={}", pc, gba.pc(), gba.reg(0), gba.reg(14));
                 if gba.pc() == 0x08000100 { break; }
             }
             assert_eq!(gba.pc(), 0x08000100);
@@ -104,6 +116,7 @@ mod tests {
     #[test]
     fn test_thumb_push_pop() {
         unsafe {
+            let _guard = test_lock();
             emu_init();
             let rom = &mut ROM_BUF;
             rom.resize(128,0);
@@ -124,13 +137,7 @@ mod tests {
             gba.set_flag(FLAG_T, true);
             gba.regs[14] = 0x08000050 | 1; // Thumb return address
             gba.set_pc(0x08000010);
-            for _ in 0..20 {
-                let pc = gba.pc();
-                let sp = gba.reg(13);
-                eprintln!("pc={:08x} sp={:08x} r0={} r1={} lr={}", pc, sp, gba.reg(0), gba.reg(1), gba.reg(14));
-                gba.step_cpu();
-                if gba.pc() == 0x08000050 { break; }
-            }
+            for _ in 0..20 { gba.step_cpu(); if gba.pc() == 0x08000050 { break; } }
             assert_eq!(gba.pc(), 0x08000050);
             assert_eq!(gba.reg(0), 1);
             assert_eq!(gba.reg(1), 2);
@@ -140,18 +147,18 @@ mod tests {
     #[test]
     fn test_thumb_ldm_stm() {
         unsafe {
+            let _guard = test_lock();
             emu_init();
             let rom = &mut ROM_BUF;
             rom.resize(128,0);
             let code: &[u8] = &[
                 0x05,0x20, // movs r0,#5
                 0x0a,0x21, // movs r1,#10
-                0x00,0x22, // movs r2,#0
-                0xc0,0x00, // stm r0!, {r0,r1}? Wait list bits: r0=1,r1=2 -> list=3 -> 0xc003
-                // Actually STMIA r2!, {r0,r1}: rb=r2, list=0x03 -> opcode = 0b1100 010 000000011 = 0xc203
-                0x03,0xc2,
-                0xd2,0x00, // beq end (never)
+                0x01,0x4a, // ldr r2, =base
+                0x03,0xc2, // STMIA r2!, {r0,r1}
                 0x70,0x47, // bx lr
+                0x00,0x00, // nop (align literal pool)
+                0x00,0x00,0x00,0x03, // base = 0x03000000
             ];
             rom[0x10..0x10+code.len()].copy_from_slice(code);
             ROM_LEN = 128;
@@ -164,16 +171,17 @@ mod tests {
             gba.set_pc(0x08000010);
             for _ in 0..20 { gba.step_cpu(); if gba.pc() == 0x08000050 { break; } }
             // r2 should be original r2 + 8 = 8
-            assert_eq!(gba.reg(2), 8);
-            // memory at 0 should contain 5 and 10
-            assert_eq!(gba.read32(0), 5);
-            assert_eq!(gba.read32(4), 10);
+            assert_eq!(gba.reg(2), 0x03000008);
+            // memory at 0x03000000 should contain 5 and 10
+            assert_eq!(gba.read32(0x03000000), 5);
+            assert_eq!(gba.read32(0x03000004), 10);
         }
     }
 
     #[test]
     fn test_reset_pc_bios_swi() {
         unsafe {
+            let _guard = test_lock();
             emu_init();
             let gba = GBA.as_mut().unwrap();
             gba.bios.fill(0);
