@@ -466,6 +466,52 @@ impl Gba {
 
     // Separate Thumb SWI path so it can pass an odd LR for SWI number decoding.
     fn thumb_swi_exception(&mut self, pc: u32) -> u32 {
+        // Read the SWI number from the Thumb instruction at LR-2 (the SWI opcode).
+        let swi_addr = pc; // the SWI opcode address
+        let swi_num = (self.read16(swi_addr) & 0xFF) as u32;
+        if swi_num == 0x04 || swi_num == 0x05 {
+            if (self.ie & self.if_ & 0x3FFF) != 0 {
+                self.if_ &= !((self.ie & 0x3FFF) | 1);
+                write_u16_le(&mut self.io, 0x202, self.if_);
+            }
+            self.halted = true;
+            self.regs[15] = pc.wrapping_add(2);
+            return 1;
+        }
+        if swi_num == 0x0B || swi_num == 0x0C {
+            let src = self.regs[0];
+            let dst = self.regs[1];
+            let count = self.regs[2] & 0x1FFFFF;
+            let fill = (self.regs[2] >> 24) & 1 != 0;
+            let n = ((count + 7) & !7) as usize;
+            if swi_num == 0x0C {
+                if fill {
+                    let val = self.read32(src & !3);
+                    for i in 0..n {
+                        self.write32((dst + (i as u32) * 4) & !3, val);
+                    }
+                } else {
+                    for i in 0..n {
+                        let v = self.read32((src + (i as u32) * 4) & !3);
+                        self.write32((dst + (i as u32) * 4) & !3, v);
+                    }
+                }
+            } else {
+                if fill {
+                    let val = self.read32(src & !3);
+                    for i in 0..(count as usize) {
+                        self.write32((dst + (i as u32) * 4) & !3, val);
+                    }
+                } else {
+                    for i in 0..(count as usize) {
+                        let v = self.read32((src + (i as u32) * 4) & !3);
+                        self.write32((dst + (i as u32) * 4) & !3, v);
+                    }
+                }
+            }
+            self.regs[15] = pc.wrapping_add(2);
+            return 1 + (n as u32) / 8;
+        }
         let old_cpsr = self.cpsr;
         self.set_mode(MODE_SVC);
         self.set_flag(FLAG_I, true);
@@ -799,6 +845,40 @@ impl Gba {
             self.halted = true;
             self.regs[15] = pc.wrapping_add(2);
             return 1;
+        }
+        if swi_num == 0x0B || swi_num == 0x0C {
+            let src = self.regs[0];
+            let dst = self.regs[1];
+            let count = self.regs[2] & 0x1FFFFF;
+            let fill = (self.regs[2] >> 24) & 1 != 0;
+            let n = ((count + 7) & !7) as usize;
+            if swi_num == 0x0C {
+                if fill {
+                    let val = self.read32(src & !3);
+                    for i in 0..n {
+                        self.write32((dst + (i as u32) * 4) & !3, val);
+                    }
+                } else {
+                    for i in 0..n {
+                        let v = self.read32((src + (i as u32) * 4) & !3);
+                        self.write32((dst + (i as u32) * 4) & !3, v);
+                    }
+                }
+            } else {
+                if fill {
+                    let val = self.read32(src & !3);
+                    for i in 0..(count as usize) {
+                        self.write32((dst + (i as u32) * 4) & !3, val);
+                    }
+                } else {
+                    for i in 0..(count as usize) {
+                        let v = self.read32((src + (i as u32) * 4) & !3);
+                        self.write32((dst + (i as u32) * 4) & !3, v);
+                    }
+                }
+            }
+            self.regs[15] = pc.wrapping_add(2);
+            return 1 + (n as u32) / 8;
         }
         self.thumb_swi_exception(pc);
         1
