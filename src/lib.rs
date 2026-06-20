@@ -326,6 +326,7 @@ impl Gba {
     pub fn set_pc(&mut self, v: u32) { self.regs[15] = v }
     pub fn reg(&self, n: usize) -> u32 { self.regs[n] }
     pub fn is_thumb(&self) -> bool { self.thumb }
+    pub fn cycles(&self) -> u64 { self.cycles }
     pub fn read32(&mut self, addr: u32) -> u32 { self.read32_internal(addr) }
     pub fn read16(&mut self, addr: u32) -> u16 { self.read16_internal(addr) }
     pub fn read8(&mut self, addr: u32) -> u8 { self.read8_internal(addr) }
