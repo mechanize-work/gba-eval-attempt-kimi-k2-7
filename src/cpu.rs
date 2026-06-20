@@ -69,15 +69,8 @@ impl Gba {
             0b10101 => self.thumb_push_pop(opcode),
             0b10110 => self.thumb_thumb_misc(opcode, pc),
             0b10111 => self.thumb_conditional_branch(opcode, pc),
-            0b11000 => self.thumb_unconditional_branch(opcode, pc),
-            0b11010 => self.thumb_conditional_branch(opcode, pc),
-            0b11011 => {
-                if ((opcode >> 8) & 0xF) == 0xF {
-                    self.thumb_swi(pc)
-                } else {
-                    self.thumb_conditional_branch(opcode, pc)
-                }
-            }
+            0b11000..=0b11001 => self.thumb_multiple_load_store(opcode),
+            0b11010..=0b11011 => self.thumb_conditional_branch(opcode, pc),
             0b11100 => self.thumb_unconditional_branch(opcode, pc),
             0b11101..=0b11111 => self.thumb_long_branch_link(opcode, pc),
             _ => 1,
@@ -559,6 +552,26 @@ impl Gba {
         let offset = ((op & 0x7F) as u32) << 2;
         let sub = ((op >> 7) & 1) != 0;
         self.regs[13] = if sub { self.regs[13].wrapping_sub(offset) } else { self.regs[13].wrapping_add(offset) };
+        1
+    }
+
+    fn thumb_multiple_load_store(&mut self, op: u16) -> u32 {
+        let load = ((op >> 11) & 1) != 0;
+        let rb = ((op >> 8) & 0x7) as usize;
+        let reglist = (op & 0xFF) as u32;
+        let count = reglist.count_ones();
+        let mut addr = self.regs[rb];
+        for r in 0..8 {
+            if reglist & (1 << r) != 0 {
+                if load {
+                    self.regs[r] = self.read32(addr);
+                } else {
+                    self.write32(addr, self.regs[r]);
+                }
+                addr = addr.wrapping_add(4);
+            }
+        }
+        self.regs[rb] = self.regs[rb].wrapping_add((count * 4) as u32);
         1
     }
 
