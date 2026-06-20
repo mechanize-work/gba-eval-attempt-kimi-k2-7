@@ -36,7 +36,15 @@ impl Gba {
         self.regs[15] = pc.wrapping_add(4);
         let op = (opcode >> 25) & 0b111;
         match op {
-            0b000 => self.arm_data_processing(opcode, pc),
+            0b000 => {
+                // Miscellaneous load/store (LDRH/STRH/LDRSB/LDRSH) when bit 4 and bit 7 are set
+                // and it is not a multiply (bits 7-4 == 1001).
+                if ((opcode >> 4) & 1) != 0 && ((opcode >> 7) & 1) != 0 && ((opcode >> 4) & 0xF) != 0x9 {
+                    self.arm_misc_load_store(opcode, pc)
+                } else {
+                    self.arm_data_processing(opcode, pc)
+                }
+            }
             0b001 => self.arm_data_processing(opcode, pc),
             0b010 => self.arm_load_store_word_byte(opcode, pc),
             0b011 => self.arm_misc_load_store(opcode, pc),
