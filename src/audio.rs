@@ -7,6 +7,7 @@ pub struct AudioState {
     count_b: usize,
     read_a: usize,
     read_b: usize,
+    pub sample_accum: u64,
 }
 
 impl Default for AudioState {
@@ -18,6 +19,7 @@ impl Default for AudioState {
             count_b: 0,
             read_a: 0,
             read_b: 0,
+            sample_accum: 0,
         }
     }
 }

@@ -90,8 +90,12 @@ impl Gba {
                 // HBlank transition
                 if new_line_cycle >= CYCLES_HDRAW && new_line < VISIBLE_SCANLINES {
                     self.render_scanline(new_line);
+                    self.run_dma(1); // HBlank DMA
                 }
                 self.update_dispstat(new_line, new_line_cycle);
+                if new_line == VISIBLE_SCANLINES && new_line_cycle == 0 {
+                    self.run_dma(2); // VBlank DMA start
+                }
             }
             if self.frame_cycles >= CYCLES_PER_SCANLINE * SCANLINES_PER_FRAME {
                 self.frame_cycles = 0;

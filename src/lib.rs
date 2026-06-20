@@ -26,6 +26,7 @@ const PAL_SIZE: usize = 1024;
 const VRAM_SIZE: usize = 96 * 1024;
 const OAM_SIZE: usize = 1024;
 const IO_SIZE: usize = 1024; // mirrored region
+const SRAM_SIZE: usize = 64 * 1024;
 
 pub(crate) unsafe fn fb() -> &'static mut [u32] { &mut FB }
 pub(crate) unsafe fn audio_buf() -> &'static mut Vec<i16> { &mut AUDIO_BUF }
@@ -42,6 +43,7 @@ pub static mut GBA: Option<Box<Gba>> = None;
 pub struct Gba {
     ewram: Box<[u8]>,
     iwram: Box<[u8]>,
+    sram: Box<[u8]>,
     pal: Box<[u8]>,
     vram: Box<[u8]>,
     oam: Box<[u8]>,
@@ -133,8 +135,9 @@ impl Gba {
             cpu_cycles_acc += c as u64;
             self.ppu_advance(c);
             self.tick_timers(c);
-            // run DMA on immediate is handled on enable; VBlank/HBlank triggers below
-            // audio sample generation driven by timer0 FIFO requests
+            // Audio sample generation: timer0 clocks FIFO A at 16.78 MHz / (2^prescale / reload)
+            self.audio_state.sample_accum += c as u64;
+            // audio generation stub
         }
     }
 
@@ -152,6 +155,7 @@ impl Gba {
             0x02 => self.ewram[(addr & (EWRAM_SIZE as u32 - 1)) as usize],
             0x03 => self.iwram[(addr & (IWRAM_SIZE as u32 - 1)) as usize],
             0x04 => read_io8(self, (addr & 0x3FF) as usize),
+            0x0E => self.sram[(addr & (SRAM_SIZE as u32 - 1)) as usize],
             0x05 => self.pal[(addr & 0x3FF) as usize],
             0x06 => self.vram[(addr & (VRAM_SIZE as u32 - 1)) as usize],
             0x07 => self.oam[(addr & 0x3FF) as usize],
@@ -173,6 +177,7 @@ impl Gba {
             0x02 => read_u16_le(&self.ewram, (a & (EWRAM_SIZE as u32 - 1)) as usize),
             0x03 => read_u16_le(&self.iwram, (a & (IWRAM_SIZE as u32 - 1)) as usize),
             0x04 => read_io16(self, (a & 0x3FF) as usize),
+            0x0E => read_u16_le(&self.sram, (a & (SRAM_SIZE as u32 - 1)) as usize),
             0x05 => read_u16_le(&self.pal, (a & 0x3FF) as usize),
             0x06 => read_u16_le(&self.vram, (a & (VRAM_SIZE as u32 - 1)) as usize),
             0x07 => read_u16_le(&self.oam, (a & 0x3FF) as usize),
@@ -194,6 +199,7 @@ impl Gba {
             0x02 => read_u32_le(&self.ewram, (a & (EWRAM_SIZE as u32 - 1)) as usize),
             0x03 => read_u32_le(&self.iwram, (a & (IWRAM_SIZE as u32 - 1)) as usize),
             0x04 => read_io32(self, (a & 0x3FF) as usize),
+            0x0E => read_u32_le(&self.sram, (a & (SRAM_SIZE as u32 - 1)) as usize),
             0x05 => read_u32_le(&self.pal, (a & 0x3FF) as usize),
             0x06 => read_u32_le(&self.vram, (a & (VRAM_SIZE as u32 - 1)) as usize),
             0x07 => read_u32_le(&self.oam, (a & 0x3FF) as usize),
@@ -408,6 +414,7 @@ pub extern "C" fn emu_init() -> i32 {
         let mut gba = Box::new(Gba {
             ewram: vec![0u8; EWRAM_SIZE].into_boxed_slice(),
             iwram: vec![0u8; IWRAM_SIZE].into_boxed_slice(),
+            sram: vec![0u8; SRAM_SIZE].into_boxed_slice(),
             pal: vec![0u8; PAL_SIZE].into_boxed_slice(),
             vram: vec![0u8; VRAM_SIZE].into_boxed_slice(),
             oam: vec![0u8; OAM_SIZE].into_boxed_slice(),
@@ -483,6 +490,7 @@ pub extern "C" fn emu_reset() -> i32 {
         if let Some(ref mut gba) = GBA {
             gba.ewram.fill(0);
             gba.iwram.fill(0);
+            gba.sram.fill(0);
             gba.pal.fill(0);
             gba.vram.fill(0);
             gba.oam.fill(0);

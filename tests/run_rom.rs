@@ -34,6 +34,14 @@ fn run_anguna_frames() {
                 eprintln!("frame {}: pc={:08x} thumb={} dispcnt={:04x} pal0={:04x}",
                     f, gba.pc(), gba.is_thumb(), dispcnt, pal0);
             }
+            if f == 120 {
+                let pc = gba.pc();
+                eprintln!("  opcode at pc: {:08x}", gba.read32(pc));
+                for i in 0..16 {
+                    eprint!(" r{}={:08x}", i, gba.reg(i));
+                }
+                eprintln!();
+            }
             if f == 0 || f == 60 || f == 120 {
                 let path = format!("/tmp/anguna_our_f{}.ppm", f);
                 dump_fb(&path);
