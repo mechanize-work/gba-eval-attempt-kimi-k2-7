@@ -1,6 +1,7 @@
 use crate::*;
 
 impl Gba {
+    #[inline(always)]
     pub fn step_cpu(&mut self) -> u32 {
         // Interrupt dispatch / wake from halt
         if !self.flag(FLAG_I) {

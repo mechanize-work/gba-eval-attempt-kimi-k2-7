@@ -156,6 +156,7 @@ impl Gba {
         write_u16_le(&mut self.io, 0x202, if_);
     }
 
+    #[inline(always)]
     fn read8_internal(&mut self, addr: u32) -> u8 {
         let addr = addr & 0x0FFFFFFF;
         match addr >> 24 {
@@ -176,6 +177,7 @@ impl Gba {
             _ => 0,
         }
     }
+    #[inline(always)]
     fn read16_internal(&mut self, addr: u32) -> u16 {
         let a = addr & !1;
         match a >> 24 {
@@ -198,6 +200,7 @@ impl Gba {
             _ => 0,
         }
     }
+    #[inline(always)]
     fn read32_internal(&mut self, addr: u32) -> u32 {
         let a = addr & !3;
         match a >> 24 {
@@ -220,6 +223,7 @@ impl Gba {
             _ => 0,
         }
     }
+    #[inline(always)]
     fn write8(&mut self, addr: u32, v: u8) {
         let addr = addr & 0x0FFFFFFF;
         match addr >> 24 {
@@ -246,6 +250,7 @@ impl Gba {
             _ => {}
         }
     }
+    #[inline(always)]
     fn write16(&mut self, addr: u32, v: u16) {
         let a = addr & !1;
         match a >> 24 {
@@ -259,6 +264,7 @@ impl Gba {
             _ => {}
         }
     }
+    #[inline(always)]
     fn write32(&mut self, addr: u32, v: u32) {
         let a = addr & !3;
         match a >> 24 {

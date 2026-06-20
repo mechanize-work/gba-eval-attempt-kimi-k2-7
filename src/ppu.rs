@@ -184,24 +184,22 @@ impl Gba {
                     let cnt = self.read_io16u(backgrounds[bg]);
                     if (cnt & 0x3) as usize != priority { continue; }
                     let char_base = ((cnt >> 2) & 0x3) as usize * 0x4000;
-                    let mosaic = (cnt >> 6) & 1 != 0;
                     let colors_256 = (cnt >> 7) & 1 != 0;
                     let screen_base = ((cnt >> 8) & 0x1F) as usize * 0x800;
-                    let wrap = (cnt >> 13) & 1 != 0;
-                    let screen_size = (cnt >> 14) & 0x3;
 
                     let ho = self.read_io16u(hofs[bg]) as i32 & 0x1FF;
                     let vo = self.read_io16u(vofs[bg]) as i32 & 0x1FF;
                     let bg_y = ((line as i32) + vo) & 0x1FF;
                     let screen_row = (bg_y / 8) as usize;
                     let tile_row = (bg_y % 8) as usize;
+                    let screen_row_offset = screen_row * 64;
 
                     for x in 0..WIDTH {
                         let bg_x = ((x as i32) + ho) & 0x1FF;
                         let screen_col = (bg_x / 8) as usize;
                         let tile_col = (bg_x % 8) as usize;
 
-                        let screen_entry_addr = screen_base + screen_row * 64 + screen_col * 2;
+                        let screen_entry_addr = screen_base + screen_row_offset + screen_col * 2;
                         let entry = read_u16_le(&self.vram, screen_entry_addr);
                         let tile_index = (entry & 0x3FF) as usize;
                         let hflip = (entry >> 10) & 1 != 0;
