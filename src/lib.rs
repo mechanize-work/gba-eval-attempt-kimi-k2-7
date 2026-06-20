@@ -109,9 +109,17 @@ fn write_io8(gba: &mut Gba, addr: usize, v: u8) {
 }
 fn write_io16(gba: &mut Gba, addr: usize, v: u16) {
     write_u16_le(&mut gba.io, addr, v);
+    // DMA trigger on control register enable
+    if (addr & !1) == 0x0BA || (addr & !1) == 0x0C6 || (addr & !1) == 0x0D2 || (addr & !1) == 0x0DE {
+        gba.run_dma(0);
+    }
 }
 fn write_io32(gba: &mut Gba, addr: usize, v: u32) {
     write_u32_le(&mut gba.io, addr, v);
+    // DMA trigger on control register enable (32-bit write covers control halfword)
+    if (addr & !1) == 0x0BA || (addr & !1) == 0x0C6 || (addr & !1) == 0x0D2 || (addr & !1) == 0x0DE {
+        gba.run_dma(0);
+    }
 }
 
 // ---- memory bus ----

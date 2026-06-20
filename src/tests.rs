@@ -67,9 +67,7 @@ mod tests {
             gba.set_pc(0x08000010);
             // step until bx lr or too many
             for _ in 0..20 {
-                let pc = gba.pc();
                 gba.step_cpu();
-                eprintln!("pc={:08x} r0={:08x} r1={:08x} cpsr={:08x}", pc, gba.reg(0), gba.reg(1), gba.cpsr);
                 if gba.pc() == 0x08000000 { break; }
             }
             assert_eq!(gba.reg(0), 0x42);
@@ -89,7 +87,7 @@ mod tests {
             let code: &[u8] = &[
                 0x05,0x20, // movs r0,#5
                 0x00,0xb5, // push {lr}
-                0x00,0xf0,0x03,0xf8, // bl func
+                0x00,0xf0,0x01,0xf8, // bl func
                 0x00,0xbd, // pop {pc}
                 // func
                 0x07,0x30, // adds r0,#7
@@ -175,6 +173,62 @@ mod tests {
             // memory at 0x03000000 should contain 5 and 10
             assert_eq!(gba.read32(0x03000000), 5);
             assert_eq!(gba.read32(0x03000004), 10);
+        }
+    }
+
+    #[test]
+    fn test_thumb_mul() {
+        unsafe {
+            let _guard = test_lock();
+            emu_init();
+            let rom = &mut ROM_BUF;
+            rom.resize(128,0);
+            // movs r0,#7; movs r1,#6; muls r0,r1; bx lr
+            let code: &[u8] = &[
+                0x07,0x20, // movs r0,#7
+                0x06,0x21, // movs r1,#6
+                0x48,0x43, // muls r0,r0,r1
+                0x70,0x47, // bx lr
+            ];
+            rom[0x10..0x10+code.len()].copy_from_slice(code);
+            ROM_LEN = 128;
+            emu_reset();
+            let gba = GBA.as_mut().unwrap();
+            gba.set_mode(MODE_SYS);
+            gba.thumb = true;
+            gba.set_flag(FLAG_T, true);
+            gba.regs[14] = 0x08000050 | 1;
+            gba.set_pc(0x08000010);
+            for _ in 0..20 { gba.step_cpu(); if gba.pc() == 0x08000050 { break; } }
+            assert_eq!(gba.reg(0), 42);
+        }
+    }
+
+    #[test]
+    fn test_arm_mul() {
+        unsafe {
+            let _guard = test_lock();
+            emu_init();
+            let rom = &mut ROM_BUF;
+            rom.resize(128,0);
+            // mov r0,#7; mov r1,#6; mul r2,r0,r1; mov pc,lr
+            let code: &[u8] = &[
+                0x07,0x00,0xa0,0xe3, // mov r0, #7
+                0x06,0x10,0xa0,0xe3, // mov r1, #6
+                0x90,0x01,0x02,0xe0, // mul r2, r0, r1
+                0x0e,0xf0,0xa0,0xe1, // mov pc, lr
+            ];
+            rom[0x10..0x10+code.len()].copy_from_slice(code);
+            ROM_LEN = 128;
+            emu_reset();
+            let gba = GBA.as_mut().unwrap();
+            gba.set_mode(MODE_SYS);
+            gba.set_flag(FLAG_T, false);
+            gba.thumb = false;
+            gba.regs[14] = 0x08000050;
+            gba.set_pc(0x08000010);
+            for _ in 0..20 { gba.step_cpu(); if gba.pc() == 0x08000050 { break; } }
+            assert_eq!(gba.reg(2), 42);
         }
     }
 

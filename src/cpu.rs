@@ -173,6 +173,47 @@ impl Gba {
             0xF => { result = !operand2; if s { self.set_flag(FLAG_C, shifter_carry); } }
             _ => {}
         }
+        // ARM multiplier field: bits 7-4 must be 1001 for MUL/MLA/UMULL/etc.
+        // Detect MUL/MLA inside data-processing class (op=0b000, bit 4 set).
+        if !i && ((opcode >> 4) & 0xF) == 0x9 {
+            let rm = (opcode & 0xF) as usize;
+            let rs = ((opcode >> 8) & 0xF) as usize;
+            let rd_mul = ((opcode >> 16) & 0xF) as usize;
+            let rn_mul = ((opcode >> 12) & 0xF) as usize;
+            let a = if rm == 15 { pc.wrapping_add(8) } else { self.regs[rm] };
+            let b = if rs == 15 { pc.wrapping_add(8) } else { self.regs[rs] };
+            let signed = ((opcode >> 22) & 1) != 0;
+            let accumulate = ((opcode >> 21) & 1) != 0;
+            let long = ((opcode >> 23) & 1) != 0;
+            if long {
+                let result = if signed {
+                    ((a as i32 as i64) * (b as i32 as i64)) as u64
+                } else {
+                    (a as u64) * (b as u64)
+                };
+                let result = if accumulate {
+                    result.wrapping_add(((self.regs[rd_mul] as u64) << 32) | (self.regs[rn_mul] as u64))
+                } else { result };
+                self.regs[rd_mul] = (result >> 32) as u32;
+                self.regs[rn_mul] = result as u32;
+                if s {
+                    self.set_flag(FLAG_Z, result == 0);
+                    self.set_flag(FLAG_N, (result >> 63) & 1 != 0);
+                }
+            } else {
+                let mut result = a.wrapping_mul(b);
+                if accumulate {
+                    let acc = if rn_mul == 15 { pc.wrapping_add(8) } else { self.regs[rn_mul] };
+                    result = result.wrapping_add(acc);
+                }
+                self.regs[rd_mul] = result;
+                if s {
+                    self.set_flag(FLAG_Z, result == 0);
+                    self.set_flag(FLAG_N, (result >> 31) & 1 != 0);
+                }
+            }
+            return 1;
+        }
         if s {
             if rd == 15 {
                 // SPSR->CPSR for exception returns
@@ -439,7 +480,7 @@ impl Gba {
             0xA => { let (r,c,v) = self.sub_flags(a,b); result=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
             0xB => { let (r,c,v) = self.add_flags(a,b); result=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
             0xC => { result = a | b; self.regs[rd]=result; }
-            0xD => { let (r,c,v) = self.add_flags(a,b); result=r; self.regs[rd]=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
+            0xD => { result = a.wrapping_mul(b); self.regs[rd]=result; }
             0xE => { result = a & !b; self.regs[rd]=result; }
             0xF => { result = !b; self.regs[rd]=result; }
             _ => {}
@@ -654,9 +695,9 @@ impl Gba {
         let h = (op >> 11) & 1;
         let offset = (op & 0x7FF) as u32;
         if h == 0 {
-            // First instruction: LR = PC + (sign-extended offset << 12)
+            // First instruction: LR = PC+4 + (sign-extended offset << 12)
             let v = ((offset << 21) as i32 >> 21) as u32;
-            self.regs[14] = pc.wrapping_add(v << 12);
+            self.regs[14] = pc.wrapping_add(4).wrapping_add(v << 12);
         } else {
             // Second instruction: save return address, jump
             let lr = self.regs[14];
