@@ -689,7 +689,7 @@ impl Gba {
 
     fn thumb_conditional_branch(&mut self, op: u16, pc: u32) -> u32 {
         let cond = (op >> 8) & 0xF;
-        let offset = ((op as i32) << 24 >> 24) as u32;
+        let offset = (((op as i32) << 24) >> 24) as u32;
         let target = pc.wrapping_add(4).wrapping_add(offset << 1);
         if self.condition(cond as u32) {
             self.regs[15] = target;

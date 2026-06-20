@@ -136,14 +136,19 @@ impl Gba {
     fn run_frame(&mut self) {
         let target_cycles: u64 = 280_896;
         let mut cpu_cycles_acc = 0u64;
+        let mut timer_cycles_acc = 0u32;
         while cpu_cycles_acc < target_cycles {
             let c = self.step_cpu();
             self.cycles += c as u64;
             cpu_cycles_acc += c as u64;
             self.ppu_advance(c);
-            self.tick_timers(c);
+            // Batching timer ticks reduces per-step overhead when c==1.
+            timer_cycles_acc += c;
+            if timer_cycles_acc >= 64 {
+                self.tick_timers(timer_cycles_acc);
+                timer_cycles_acc = 0;
+            }
             // Audio sample generation: generate samples based on timer0 FIFO clock rate.
-            // Approximate 65536 timer ticks per sample at timer reload 0.
             self.audio_state.sample_accum += c as u64;
             while self.audio_state.sample_accum >= 512 {
                 self.audio_state.sample_accum -= 512;
@@ -155,6 +160,9 @@ impl Gba {
                     }
                 }
             }
+        }
+        if timer_cycles_acc > 0 {
+            self.tick_timers(timer_cycles_acc);
         }
     }
 
