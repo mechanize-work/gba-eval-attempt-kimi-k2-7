@@ -68,8 +68,8 @@ pub struct Gba {
     prev_cycles: u64,
     halted: bool,
     first_frame_force_blank: bool,
-    bios_state: u8, // 0=executing stub, 1=logo hold, 2=running
-    bios_logo_frames: u32,
+    bios_state: u8, // 0=executing stub, 2=running
+
     // audio
     sample_cycles: u64,
     audio_state: audio::AudioState,
@@ -193,8 +193,8 @@ impl Gba {
             if_: 0,
             first_frame_force_blank: true,
             bios_state: 0,
-            bios_logo_frames: 20,
         };
+        // reset() will fill banked stack pointers; ensure reset() is called after construction.
         unsafe {
             FB = vec![0xFFFFFFFF; FRAME_PIXELS];
         }
@@ -266,7 +266,6 @@ impl Gba {
         self.if_ = 0;
         self.first_frame_force_blank = true;
         self.bios_state = 0;
-        self.bios_logo_frames = 20;
         self.set_mode(MODE_SVC);
         self.regs[13] = 0x03007FE0;
         self.set_mode(MODE_IRQ);
@@ -290,12 +289,9 @@ impl Gba {
         while cpu_cycles_acc < target_cycles {
             let c = self.step_cpu();
             let new_pc = self.pc();
-            // Detect BIOS stub handing over to ROM; enter logo hold.
+            // The BIOS stub hands over to ROM immediately; let it run.
             if self.bios_state == 0 && prev_pc < BIOS_SIZE as u32 && new_pc >= 0x08000000 {
-                self.bios_state = 1;
-                self.halted = true;
-                // Keep IRQs enabled but halt the CPU so ROM waits while the logo is shown.
-                self.set_flag(FLAG_I, false);
+                self.bios_state = 2;
             }
             prev_pc = new_pc;
             self.cycles += c as u64;
@@ -321,61 +317,7 @@ impl Gba {
         if timer_cycles_acc > 0 {
             self.tick_timers(timer_cycles_acc);
         }
-        if self.bios_state == 1 {
-            self.render_bios_logo();
-            if self.bios_logo_frames > 0 {
-                self.bios_logo_frames -= 1;
-            }
-            if self.bios_logo_frames == 0 {
-                self.bios_state = 2;
-                self.halted = false;
-                // Match the real BIOS handover: IRQs enabled, system mode, Thumb off, PC at ROM entry.
-                self.set_flag(FLAG_I, false);
-                self.set_flag(FLAG_T, false);
-                self.thumb = false;
-                self.regs[15] = 0x08000000;
-                self.frame_cycles = 0;
-                self.if_ = 0;
-                write_u16_le(&mut self.io, 0x202, 0);
-            }
-        }
         self.first_frame_force_blank = false;
-    }
-
-    fn render_bios_logo(&mut self) {
-        let frames = self.bios_logo_frames;
-        unsafe {
-            if frames >= 20 {
-                // First frame: white screen like real BIOS before logo appears.
-                FB.fill(0xFFFFFFFF);
-                return;
-            }
-            // Black background for the logo/content frames.
-            FB.fill(0xFF000000);
-        }
-        if frames <= 17 {
-            // Draw the Nintendo logo using the tile data in the BIOS stub.
-            let logo_offset = 0x88C;
-            if logo_offset + 96 > BIOS_SIZE { return; }
-            let logo_y = 152usize;
-            let logo_x = 72usize;
-            let logo_w = 96usize;
-            let logo_h = 8usize;
-            for row in 0..logo_h {
-                for byte in 0..(logo_w / 8) {
-                    let b = self.bios[logo_offset + row * 12 + byte];
-                    for bit in 0..8 {
-                        if (b >> (7 - bit)) & 1 != 0 {
-                            let x = logo_x + byte * 8 + bit;
-                            let y = logo_y + row;
-                            if x < WIDTH && y < HEIGHT {
-                                unsafe { FB[y * WIDTH + x] = 0xFF0000FF; }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     pub fn request_interrupt(&mut self, bit: u32) {
@@ -689,7 +631,6 @@ pub extern "C" fn emu_init() -> i32 {
             if_: 0,
             first_frame_force_blank: true,
             bios_state: 0,
-            bios_logo_frames: 20,
         });
         // Initialize banked stack pointers as the real BIOS does.
         gba.set_mode(MODE_SVC);
@@ -765,10 +706,9 @@ pub extern "C" fn emu_reset() -> i32 {
             gba.spsr_svc = 0;
             gba.spsr_abt = 0;
             gba.spsr_und = 0;
-            gba.banked = [[0; 7]; 5];
-            gba.usr_r13 = 0;
+            // Keep the banked stack pointers we just established; do not wipe them.
+            gba.usr_r13 = 0x03007F00;
             gba.usr_r14 = 0;
-            gba.thumb = false;
             gba.cycles = 0;
             gba.frame_cycles = 0;
             gba.prev_cycles = 0;
@@ -779,7 +719,6 @@ pub extern "C" fn emu_reset() -> i32 {
             gba.if_ = 0;
             gba.first_frame_force_blank = true;
             gba.bios_state = 0;
-            gba.bios_logo_frames = 20;
             // Boot from the provided BIOS stub; after it hands over we render logo.
             gba.set_flag(FLAG_I, false);
             gba.set_flag(FLAG_F, false);

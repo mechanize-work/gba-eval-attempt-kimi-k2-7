@@ -4,24 +4,21 @@ impl Gba {
     #[inline(always)]
     pub fn step_cpu(&mut self) -> u32 {
         // Interrupt dispatch / wake from halt
-        if !self.flag(FLAG_I) {
-            let ie = self.ie;
-            let if_ = self.if_;
-            if ie & if_ & 0x3FFF != 0 {
-                self.halted = false;
-                let pc = self.regs[15];
-                let old_cpsr = self.cpsr;
-                let was_thumb = self.thumb;
-                self.set_mode(MODE_IRQ);
-                self.set_flag(FLAG_I, true);
-                self.set_flag(FLAG_T, false);
-                self.thumb = false;
-                self.spsr_irq = old_cpsr;
-                // LR_irq points past interrupted instruction; SUBS PC,LR,#4 will return correctly
-                self.regs[14] = if was_thumb { pc.wrapping_add(6) } else { pc.wrapping_add(8) };
-                self.regs[15] = 0x18;
-                return 3;
-            }
+        if !self.flag(FLAG_I) && (self.ie & self.if_ & 0x3FFF) != 0 && (read_u16_le(&self.io, 0x208) & 1) != 0 {
+            self.halted = false;
+            let pc = self.regs[15];
+            let old_cpsr = self.cpsr;
+            let was_thumb = self.thumb;
+            self.set_mode(MODE_IRQ);
+            self.set_flag(FLAG_I, true);
+            self.set_flag(FLAG_T, false);
+            self.thumb = false;
+            self.spsr_irq = old_cpsr;
+            // LR_irq is set so that the standard SUBS PC,LR,#4 return resumes at the
+            // instruction that would have been executed next.
+            self.regs[14] = pc.wrapping_add(4);
+            self.regs[15] = 0x18;
+            return 3;
         }
         if self.halted {
             return 1;
@@ -406,7 +403,23 @@ impl Gba {
         self.set_flag(FLAG_T, false);
         self.thumb = false;
         self.spsr_svc = old_cpsr;
+        // ARM SWI: return to instruction after SWI (PC+4). Thumb SWI: return to A+2,
+        // but R14_svc must be odd (A+3) so the BIOS can read the SWI number at LR-2.
         self.regs[14] = pc.wrapping_add(4);
+        self.regs[15] = 0x08;
+        1
+    }
+
+    // Separate Thumb SWI path so it can pass an odd LR for SWI number decoding.
+    fn thumb_swi_exception(&mut self, pc: u32) -> u32 {
+        let old_cpsr = self.cpsr;
+        self.set_mode(MODE_SVC);
+        self.set_flag(FLAG_I, true);
+        self.set_flag(FLAG_T, false);
+        self.thumb = false;
+        self.spsr_svc = old_cpsr;
+        // Thumb SWI: LR is odd (A+3) so BIOS reads SWI number at LR-2 and returns to A+2.
+        self.regs[14] = pc.wrapping_add(3);
         self.regs[15] = 0x08;
         1
     }
@@ -727,15 +740,7 @@ impl Gba {
             self.regs[15] = pc.wrapping_add(2);
             return 1;
         }
-        let old_cpsr = self.cpsr;
-        self.set_mode(MODE_SVC);
-        self.set_flag(FLAG_I, true);
-        self.set_flag(FLAG_T, false);
-        self.thumb = false;
-        self.spsr_svc = old_cpsr;
-        // Thumb SWI: LR is odd (A+3) so BIOS reads SWI number at LR-2 and returns to A+2.
-        self.regs[14] = pc.wrapping_add(3);
-        self.regs[15] = 0x08;
+        self.thumb_swi_exception(pc);
         1
     }
 
