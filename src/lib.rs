@@ -178,7 +178,7 @@ impl Gba {
             if_: 0,
         };
         unsafe {
-            FB = vec![0xFFFF00FF; FRAME_PIXELS];
+            FB = vec![0xFFFFFFFF; FRAME_PIXELS];
         }
         gba.reset();
         gba
@@ -205,7 +205,7 @@ impl Gba {
 
     pub fn reset(&mut self) {
         unsafe {
-            FB.fill(0xFFFF00FF);
+            FB.fill(0xFFFFFFFF);
             AUDIO_BUF.clear();
             KEY_STATE = 0;
         }
@@ -213,11 +213,21 @@ impl Gba {
         self.iwram.fill(0);
         self.sram.fill(0);
         self.pal.fill(0);
+        write_u16_le(&mut self.pal, 0, 0x7FFF); // white backdrop before game sets palette
         self.vram.fill(0);
         self.oam.fill(0);
         self.io.fill(0);
         self.regs = [0; 16];
         self.cpsr = 0;
+        // Default stack pointers and IRQ handler for tests/code that run before BIOS.
+        self.set_mode(MODE_SVC);
+        self.regs[13] = 0x03007FE0;
+        self.set_mode(MODE_IRQ);
+        self.regs[13] = 0x03007FA0;
+        self.set_mode(MODE_SYS);
+        self.regs[13] = 0x03007F00;
+        write_u32_le(&mut self.iwram, 0x7F00, 0xe25ef004);
+        write_u32_le(&mut self.iwram, 0x7FFC, 0x03007F00);
         self.spsr_fiq = 0;
         self.spsr_irq = 0;
         self.spsr_svc = 0;
@@ -247,7 +257,7 @@ impl Gba {
         self.set_flag(FLAG_F, false);
         self.set_flag(FLAG_T, false);
         self.thumb = false;
-        self.regs[15] = 0x08000000;
+        self.regs[15] = 0x00000000; // boot from provided BIOS stub
     }
 
     pub fn run_frame(&mut self) {
@@ -560,7 +570,7 @@ pub extern "C" fn emu_init() -> i32 {
     unsafe {
         ROM_BUF = Vec::with_capacity(ROM_MAX);
         ROM_BUF.set_len(0);
-        FB = vec![0xFFFF00FF; FRAME_PIXELS];
+        FB = vec![0xFFFFFFFF; FRAME_PIXELS];
         AUDIO_BUF = Vec::with_capacity(4096);
         AUDIO_BUF.clear();
         KEY_STATE = 0;
@@ -604,12 +614,12 @@ pub extern "C" fn emu_init() -> i32 {
         // pointed to by 0x03FFFFFC (mirrored IWRAM 0x7FFC).
         write_u32_le(&mut gba.iwram, 0x7F00, 0xe25ef004);
         write_u32_le(&mut gba.iwram, 0x7FFC, 0x03007F00);
-        // Skip the provided BIOS stub boot and start directly at the ROM entry point.
+        // Boot from the provided BIOS stub (resets to PC=0x00000000).
         gba.set_flag(FLAG_I, false);
         gba.set_flag(FLAG_F, false);
         gba.set_flag(FLAG_T, false);
         gba.thumb = false;
-        gba.regs[15] = 0x08000000;
+        gba.regs[15] = 0x00000000;
         GBA = Some(gba);
         1
     }
@@ -639,7 +649,7 @@ pub extern "C" fn emu_load_rom(len: i32) -> i32 {
 #[no_mangle]
 pub extern "C" fn emu_reset() -> i32 {
     unsafe {
-        FB.fill(0xFFFF00FF);
+        FB.fill(0xFFFFFFFF);
         AUDIO_BUF.clear();
         KEY_STATE = 0;
         if let Some(ref mut gba) = GBA {
@@ -652,6 +662,15 @@ pub extern "C" fn emu_reset() -> i32 {
             gba.io.fill(0);
             gba.regs = [0; 16];
             gba.cpsr = 0;
+            // Default stack pointers and IRQ handler (BIOS stub overwrites if run).
+            gba.set_mode(MODE_SVC);
+            gba.regs[13] = 0x03007FE0;
+            gba.set_mode(MODE_IRQ);
+            gba.regs[13] = 0x03007FA0;
+            gba.set_mode(MODE_SYS);
+            gba.regs[13] = 0x03007F00;
+            write_u32_le(&mut gba.iwram, 0x7F00, 0xe25ef004);
+            write_u32_le(&mut gba.iwram, 0x7FFC, 0x03007F00);
             gba.spsr_fiq = 0;
             gba.spsr_irq = 0;
             gba.spsr_svc = 0;
@@ -669,24 +688,12 @@ pub extern "C" fn emu_reset() -> i32 {
             gba.sample_cycles = 0;
             gba.ie = 0;
             gba.if_ = 0;
-            // Skip BIOS boot: start directly at ROM entry point in SYSTEM mode.
-            // Re-initialize banked stack pointers.
-            gba.set_mode(MODE_SVC);
-            gba.regs[13] = 0x03007FE0;
-            gba.set_mode(MODE_IRQ);
-            gba.regs[13] = 0x03007FA0;
-            gba.set_mode(MODE_SYS);
-            gba.regs[13] = 0x03007F00;
-            // Default IRQ return handler (SUBS PC, LR, #4) at 0x03007F00,
-            // pointed to by 0x03FFFFFC (mirrored IWRAM 0x7FFC).
-            write_u32_le(&mut gba.iwram, 0x7F00, 0xe25ef004);
-            write_u32_le(&mut gba.iwram, 0x7FFC, 0x03007F00);
-            // Skip BIOS boot and start directly at the ROM entry point.
+            // Boot from the provided BIOS stub; it initializes stacks and jumps to ROM.
             gba.set_flag(FLAG_I, false);
             gba.set_flag(FLAG_F, false);
             gba.set_flag(FLAG_T, false);
             gba.thumb = false;
-            gba.regs[15] = 0x08000000;
+            gba.regs[15] = 0x00000000;
         }
         1
     }
