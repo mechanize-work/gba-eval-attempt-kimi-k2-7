@@ -400,6 +400,11 @@ impl Gba {
     fn arm_swi_or_bkpt(&mut self, opcode: u32, pc: u32) -> u32 {
         let swi_num = opcode & 0xFFFFFF;
         if swi_num == 0x04 || swi_num == 0x05 {
+            // IntrWait / VBlankIntrWait: clear requested flags on wake.
+            if (self.ie & self.if_ & 0x3FFF) != 0 {
+                self.if_ &= !((self.ie & 0x3FFF) | 1);
+                write_u16_le(&mut self.io, 0x202, self.if_);
+            }
             self.halted = true;
             self.regs[15] = pc.wrapping_add(4);
             return 1;
@@ -744,6 +749,12 @@ impl Gba {
         let swi_num = (self.read16(pc) & 0xFF) as u32;
         if swi_num == 0x04 || swi_num == 0x05 {
             // IntrWait / VBlankIntrWait: halt CPU until interrupt, then return after SWI.
+            // The BIOS clears the VBlank (bit 0) and HBlank (bit 1) flags on wake so the
+            // caller does not immediately re-enter the IRQ dispatcher.
+            if (self.ie & self.if_ & 0x3FFF) != 0 {
+                self.if_ &= !((self.ie & 0x3FFF) | 1);
+                write_u16_le(&mut self.io, 0x202, self.if_);
+            }
             self.halted = true;
             self.regs[15] = pc.wrapping_add(2);
             return 1;
