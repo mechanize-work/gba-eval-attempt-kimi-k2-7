@@ -441,6 +441,7 @@ impl Gba {
     fn thumb_pc_relative_load(&mut self, op: u16, pc: u32) -> u32 {
         let rd = ((op >> 8) & 0x7) as usize;
         let offset = ((op & 0xFF) as u32) << 2;
+        // Thumb PC reads as address of current instruction + 4, aligned down to word.
         let addr = (pc.wrapping_add(4) & !3).wrapping_add(offset);
         let val = self.read32(addr);
         self.regs[rd] = val;
