@@ -2,6 +2,25 @@ use crate::*;
 
 impl Gba {
     pub fn step_cpu(&mut self) -> u32 {
+        // Interrupt dispatch
+        if !self.flag(FLAG_I) {
+            let ie = self.read16(0x04000200);
+            let if_ = self.read16(0x04000202);
+            if ie & if_ & 0x3FFF != 0 {
+                let pc = self.regs[15];
+                let old_cpsr = self.cpsr;
+                let was_thumb = self.thumb;
+                self.set_mode(MODE_IRQ);
+                self.set_flag(FLAG_I, true);
+                self.set_flag(FLAG_T, false);
+                self.thumb = false;
+                self.spsr_irq = old_cpsr;
+                // LR_irq points past interrupted instruction; SUBS PC,LR,#4 will return correctly
+                self.regs[14] = if was_thumb { pc.wrapping_add(6) } else { pc.wrapping_add(8) };
+                self.regs[15] = 0x18;
+                return 3;
+            }
+        }
         let pc = self.regs[15];
         if self.thumb {
             self.step_thumb(pc)
@@ -13,9 +32,6 @@ impl Gba {
     fn step_arm(&mut self, pc: u32) -> u32 {
         let opcode = self.read32(pc);
         self.regs[15] = pc.wrapping_add(4);
-        if !self.condition(opcode >> 28) {
-            return 1;
-        }
         let op = (opcode >> 25) & 0b111;
         match op {
             0b000 => self.arm_data_processing(opcode, pc),
@@ -39,8 +55,8 @@ impl Gba {
             0b00100 => self.thumb_add_subtract(opcode),
             0b00101..=0b00111 => self.thumb_immediate(opcode),
             0b01000 => self.thumb_alu(opcode),
-            0b01001 => self.thumb_hi_reg_bx(opcode),
-            0b01010 => self.thumb_pc_relative_load(opcode, pc),
+            0b01001 => self.thumb_pc_relative_load(opcode, pc),
+            0b01010 => self.thumb_hi_reg_bx(opcode),
             0b01011..=0b01110 => self.thumb_load_store_reg_offset(opcode),
             0b01111 => self.thumb_load_store_halfword(opcode),
             0b10000..=0b10001 => self.thumb_load_store_sp_relative(opcode),
@@ -50,7 +66,9 @@ impl Gba {
             0b10110 => self.thumb_thumb_misc(opcode, pc),
             0b10111 => self.thumb_conditional_branch(opcode, pc),
             0b11000 => self.thumb_unconditional_branch(opcode, pc),
-            0b11001..=0b11111 => self.thumb_long_branch_link(opcode),
+            0b11001..=0b11010 => self.thumb_long_branch_link(opcode, pc),
+            0b11011 => self.thumb_swi(pc),
+            0b11100..=0b11111 => self.thumb_long_branch_link(opcode, pc),
             _ => 1,
         }
     }
@@ -119,7 +137,6 @@ impl Gba {
         }
         let a = if rn == 15 { pc.wrapping_add(8) } else { self.regs[rn] };
         let mut result: u32 = 0;
-        let mut set_zn = false;
         match subcode {
             0x0 => { result = a & operand2; }
             0x1 => { result = a ^ operand2; }
@@ -139,8 +156,8 @@ impl Gba {
             0xF => { result = !operand2; if s { self.set_flag(FLAG_C, shifter_carry); } }
             _ => {}
         }
-        if rd == 15 {
-            if s {
+        if s {
+            if rd == 15 {
                 // SPSR->CPSR for exception returns
                 let new_cpsr = match self.mode() {
                     MODE_FIQ => self.spsr_fiq,
@@ -152,15 +169,14 @@ impl Gba {
                 };
                 self.cpsr = new_cpsr;
                 self.thumb = (self.cpsr & FLAG_T) != 0;
+                self.regs[15] = result & !1;
+            } else {
+                self.set_flag(FLAG_Z, result == 0);
+                self.set_flag(FLAG_N, (result >> 31) & 1 != 0);
+                self.regs[rd] = result;
             }
-            self.regs[15] = result & !1;
-            return 1;
         } else {
             self.regs[rd] = result;
-        }
-        if set_zn {
-            self.set_flag(FLAG_Z, result == 0);
-            self.set_flag(FLAG_N, (result >> 31) & 1 != 0);
         }
         1
     }
@@ -287,7 +303,7 @@ impl Gba {
         1
     }
 
-    fn arm_swi_or_bkpt(&mut self, opcode: u32, pc: u32) -> u32 {
+    fn arm_swi_or_bkpt(&mut self, _opcode: u32, pc: u32) -> u32 {
         // SWI enters Supervisor mode, saves PC in R14_svc, CPSR in SPSR_svc, PC=0x08
         let old_cpsr = self.cpsr;
         self.set_mode(MODE_SVC);
@@ -510,10 +526,10 @@ impl Gba {
         let load = ((op >> 11) & 1) != 0;
         let r = ((op >> 8) & 1) != 0;
         let mut reglist = (op & 0xFF) as u32;
-        if r { reglist |= 0x4000; }
-        let mut sp = self.regs[13];
+        if r { reglist |= 0x4000; } // LR for push, PC for pop
+        let count = reglist.count_ones();
         if load {
-            let mut addr = sp;
+            let mut addr = self.regs[13];
             for r in 0..16 {
                 if reglist & (1 << r) != 0 {
                     self.regs[r] = self.read32(addr);
@@ -522,16 +538,15 @@ impl Gba {
             }
             self.regs[13] = addr;
         } else {
-            let count = reglist.count_ones();
-            sp = sp.wrapping_sub(count * 4);
-            let mut addr = sp;
-            for r in (0..16).rev() {
+            let new_sp = self.regs[13].wrapping_sub(count * 4);
+            let mut addr = new_sp;
+            for r in 0..16 {
                 if reglist & (1 << r) != 0 {
-                    addr = addr.wrapping_sub(4);
                     self.write32(addr, self.regs[r]);
+                    addr = addr.wrapping_add(4);
                 }
             }
-            self.regs[13] = sp;
+            self.regs[13] = new_sp;
         }
         1
     }
@@ -552,17 +567,31 @@ impl Gba {
         1
     }
 
-    fn thumb_long_branch_link(&mut self, op: u16) -> u32 {
+    fn thumb_long_branch_link(&mut self, op: u16, pc: u32) -> u32 {
         let h = (op >> 11) & 1;
         let offset = (op & 0x7FF) as u32;
         if h == 0 {
+            // First instruction: LR = PC + 4 + (sign-extended offset << 12)
             let v = ((offset << 21) as i32 >> 21) as u32;
-            self.regs[14] = self.regs[15].wrapping_add(v << 12);
+            self.regs[14] = pc.wrapping_add(4).wrapping_add(v << 12);
         } else {
+            // Second instruction: save return address, jump
             let lr = self.regs[14];
-            self.regs[14] = self.regs[15].wrapping_sub(2) | 1;
+            self.regs[14] = self.regs[15] | 1; // return to instruction after BL pair, Thumb
             self.regs[15] = lr.wrapping_add(offset << 1) & !1;
         }
+        1
+    }
+
+    fn thumb_swi(&mut self, pc: u32) -> u32 {
+        let old_cpsr = self.cpsr;
+        self.set_mode(MODE_SVC);
+        self.set_flag(FLAG_I, true);
+        self.set_flag(FLAG_T, false);
+        self.thumb = false;
+        self.spsr_svc = old_cpsr;
+        self.regs[14] = pc.wrapping_add(2); // Thumb SWI: LR points after SWI, BIOS reads LR-2
+        self.regs[15] = 0x08;
         1
     }
 

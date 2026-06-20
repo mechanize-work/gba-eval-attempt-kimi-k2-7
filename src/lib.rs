@@ -39,7 +39,7 @@ pub static mut KEY_STATE: u32 = 0;
 // internal static GBA hidden (pub so tests/integration can inspect)
 pub static mut GBA: Option<Box<Gba>> = None;
 
-struct Gba {
+pub struct Gba {
     ewram: Box<[u8]>,
     iwram: Box<[u8]>,
     pal: Box<[u8]>,
@@ -55,8 +55,10 @@ struct Gba {
     spsr_svc: u32,
     spsr_abt: u32,
     spsr_und: u32,
-    // banked registers for each mode (fiq, irq, svc, abt, und)
+    // banked registers: [fiq, irq, svc, abt, und]; each [r8,r9,r10,r11,r12,r13,r14]
     banked: [[u32; 7]; 5],
+    usr_r13: u32,
+    usr_r14: u32,
     thumb: bool,
     // system
     cycles: u64,
@@ -132,7 +134,7 @@ impl Gba {
         write_u16_le(&mut self.io, 0x202, if_);
     }
 
-    fn read8(&mut self, addr: u32) -> u8 {
+    fn read8_internal(&mut self, addr: u32) -> u8 {
         let addr = addr & 0x0FFFFFFF;
         match addr >> 24 {
             0x00 => { // BIOS
@@ -151,7 +153,7 @@ impl Gba {
             _ => 0,
         }
     }
-    fn read16(&mut self, addr: u32) -> u16 {
+    fn read16_internal(&mut self, addr: u32) -> u16 {
         let a = addr & !1;
         match a >> 24 {
             0x00 => {
@@ -276,10 +278,51 @@ impl Gba {
     pub fn reg(&self, n: usize) -> u32 { self.regs[n] }
     pub fn is_thumb(&self) -> bool { self.thumb }
     pub fn read32(&mut self, addr: u32) -> u32 { self.read32_internal(addr) }
+    pub fn read16(&mut self, addr: u32) -> u16 { self.read16_internal(addr) }
+    pub fn read8(&mut self, addr: u32) -> u8 { self.read8_internal(addr) }
 
-    fn mode(&self) -> u32 { self.cpsr & 0x1F }
-    fn set_mode(&mut self, mode: u32) {
-        self.cpsr = (self.cpsr & !0x1F) | (mode & 0x1F);
+    pub fn mode(&self) -> u32 { self.cpsr & 0x1F }
+    fn bank_index(mode: u32) -> usize {
+        match mode {
+            MODE_FIQ => 0,
+            MODE_IRQ => 1,
+            MODE_SVC => 2,
+            MODE_ABT => 3,
+            MODE_UND => 4,
+            _ => 2, // shouldn't happen for banked modes
+        }
+    }
+    fn set_mode(&mut self, new_mode: u32) {
+        let old_mode = self.mode();
+        if old_mode == new_mode { return; }
+        // Save banked regs of old mode
+        if old_mode == MODE_FIQ {
+            let b = &mut self.banked[0];
+            for i in 0..5 { b[i] = self.regs[8 + i]; }
+        }
+        if old_mode == MODE_USR || old_mode == MODE_SYS {
+            self.usr_r13 = self.regs[13];
+            self.usr_r14 = self.regs[14];
+        } else if old_mode != MODE_FIQ {
+            let idx = Self::bank_index(old_mode);
+            self.banked[idx][5] = self.regs[13];
+            self.banked[idx][6] = self.regs[14];
+        }
+        // Load banked regs of new mode
+        if new_mode == MODE_FIQ {
+            let b = self.banked[0];
+            for i in 0..5 { self.regs[8 + i] = b[i]; }
+            self.regs[13] = b[5];
+            self.regs[14] = b[6];
+        } else if new_mode == MODE_USR || new_mode == MODE_SYS {
+            self.regs[13] = self.usr_r13;
+            self.regs[14] = self.usr_r14;
+        } else {
+            let idx = Self::bank_index(new_mode);
+            self.regs[13] = self.banked[idx][5];
+            self.regs[14] = self.banked[idx][6];
+        }
+        self.cpsr = (self.cpsr & !0x1F) | (new_mode & 0x1F);
     }
     fn spsr_current(&self) -> u32 {
         match self.mode() {
@@ -369,6 +412,8 @@ pub extern "C" fn emu_init() -> i32 {
             spsr_abt: 0,
             spsr_und: 0,
             banked: [[0; 7]; 5],
+            usr_r13: 0,
+            usr_r14: 0,
             thumb: false,
             cycles: 0,
             frame_cycles: 0,
@@ -376,10 +421,13 @@ pub extern "C" fn emu_init() -> i32 {
             sample_cycles: 0,
             audio_state: audio::AudioState::default(),
         });
-        gba.set_mode(MODE_SVC);
-        gba.set_flag(FLAG_I, true);
-        gba.set_flag(FLAG_F, true); // disable FIQ
-        gba.regs[15] = 0;
+        // Skip the provided BIOS stub boot and start directly at the ROM entry point.
+        gba.set_mode(MODE_SYS);
+        gba.set_flag(FLAG_I, false);
+        gba.set_flag(FLAG_F, false);
+        gba.set_flag(FLAG_T, false);
+        gba.thumb = false;
+        gba.regs[15] = 0x08000000;
         GBA = Some(gba);
         1
     }
@@ -427,16 +475,22 @@ pub extern "C" fn emu_reset() -> i32 {
             gba.spsr_abt = 0;
             gba.spsr_und = 0;
             gba.banked = [[0; 7]; 5];
+            gba.usr_r13 = 0;
+            gba.usr_r14 = 0;
             gba.thumb = false;
             gba.cycles = 0;
             gba.frame_cycles = 0;
             gba.prev_cycles = 0;
             gba.audio_state = audio::AudioState::default();
             gba.sample_cycles = 0;
-            gba.set_mode(MODE_SVC);
-            gba.set_flag(FLAG_I, true);
-            gba.set_flag(FLAG_F, true);
-            gba.regs[15] = 0;
+            // Skip BIOS boot: start directly at ROM entry point in SYSTEM mode.
+            // Skip BIOS boot and start directly at the ROM entry point.
+            gba.set_mode(MODE_SYS);
+            gba.set_flag(FLAG_I, false);
+            gba.set_flag(FLAG_F, false);
+            gba.set_flag(FLAG_T, false);
+            gba.thumb = false;
+            gba.regs[15] = 0x08000000;
         }
         1
     }
