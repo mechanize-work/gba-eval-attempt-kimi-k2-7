@@ -33,20 +33,24 @@ impl Gba {
     fn step_thumb(&mut self, pc: u32) -> u32 {
         let opcode = self.read16(pc);
         self.regs[15] = pc.wrapping_add(2);
-        let op = (opcode >> 12) & 0xF;
-        match op {
-            0x0 | 0x1 | 0x2 | 0x3 => self.thumb_move_shifted(opcode),
-            0x4 => self.thumb_alu_or_hi_reg_bx(opcode),
-            0x5 => self.thumb_pc_relative_load(opcode),
-            0x6 | 0x7 => self.thumb_load_store_reg_offset(opcode),
-            0x8 => self.thumb_load_store_halfword(opcode),
-            0x9 => self.thumb_load_store_sp_relative(opcode),
-            0xA => self.thumb_load_address(opcode),
-            0xB => self.thumb_add_offset_sp(opcode),
-            0xC => self.thumb_push_pop(opcode),
-            0xD => self.thumb_conditional_branch(opcode),
-            0xE => self.thumb_unconditional_branch(opcode),
-            0xF => self.thumb_long_branch_link(opcode),
+        let op5 = (opcode >> 11) & 0x1F;
+        match op5 {
+            0b00000..=0b00011 => self.thumb_move_shifted(opcode),
+            0b00100 => self.thumb_add_subtract(opcode),
+            0b00101..=0b00111 => self.thumb_immediate(opcode),
+            0b01000 => self.thumb_alu(opcode),
+            0b01001 => self.thumb_hi_reg_bx(opcode),
+            0b01010 => self.thumb_pc_relative_load(opcode, pc),
+            0b01011..=0b01110 => self.thumb_load_store_reg_offset(opcode),
+            0b01111 => self.thumb_load_store_halfword(opcode),
+            0b10000..=0b10001 => self.thumb_load_store_sp_relative(opcode),
+            0b10010..=0b10011 => self.thumb_load_address(opcode, pc),
+            0b10100 => self.thumb_add_offset_sp(opcode),
+            0b10101 => self.thumb_push_pop(opcode),
+            0b10110 => self.thumb_thumb_misc(opcode, pc),
+            0b10111 => self.thumb_conditional_branch(opcode, pc),
+            0b11000 => self.thumb_unconditional_branch(opcode, pc),
+            0b11001..=0b11111 => self.thumb_long_branch_link(opcode),
             _ => 1,
         }
     }
@@ -316,67 +320,129 @@ impl Gba {
         1
     }
 
-    fn thumb_alu_or_hi_reg_bx(&mut self, op: u16) -> u32 {
-        if (op >> 10) & 0b11 == 0 {
-            // ALU operations
-            let rd = (op & 0x7) as usize;
-            let rs = ((op >> 3) & 0x7) as usize;
-            let alu_op = (op >> 6) & 0xF;
-            let a = self.regs[rd];
-            let b = self.regs[rs];
-            let mut result = 0u32;
-            match alu_op {
-                0x0 => { result = a & b; self.regs[rd] = result; }
-                0x1 => { result = a ^ b; self.regs[rd] = result; }
-                0x2 => { let (r,c,v) = self.sub_flags(a,b); result=r; self.regs[rd]=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
-                0x3 => { let (r,c,v) = self.sub_flags(b,a); result=r; self.regs[rd]=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
-                0x4 => { let (r,c,v) = self.add_flags(a,b); result=r; self.regs[rd]=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
-                0x5 => { let (r,c,v) = self.add_flags(a,b); result=r; self.regs[rd]=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
-                0x6 => { result = a & b; }
-                0x7 => { result = a ^ b; }
-                0x8 => { let (r,c,v) = self.sub_flags(a,b); result=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
-                0x9 => { let (r,c,v) = self.add_flags(a,b); result=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
-                0xA => { result = a | b; self.regs[rd]=result; }
-                0xB => { result = a & !b; self.regs[rd]=result; }
-                0xC => { result = a & b; }
-                0xD => { result = !b; self.regs[rd]=result; }
-                0xE => { result = - (b as i32) as u32; self.regs[rd]=result; }
-                0xF => { result = a | b; self.regs[rd]=result; }
-                _ => {}
+    fn thumb_add_subtract(&mut self, op: u16) -> u32 {
+        let rd = (op & 0x7) as usize;
+        let rs = ((op >> 3) & 0x7) as usize;
+        let imm = ((op >> 6) & 0x7) as u32;
+        let sub = (op >> 9) & 1 != 0;
+        let immediate = (op >> 10) & 1 != 0;
+        let b = if immediate { imm } else { self.regs[imm as usize] };
+        let a = self.regs[rs];
+        let (result, c, v) = if sub { self.sub_flags(a, b) } else { self.add_flags(a, b) };
+        self.regs[rd] = result;
+        self.set_flag(FLAG_Z, result == 0);
+        self.set_flag(FLAG_N, (result >> 31) & 1 != 0);
+        self.set_flag(FLAG_C, c);
+        self.set_flag(FLAG_V, v);
+        1
+    }
+
+    fn thumb_immediate(&mut self, op: u16) -> u32 {
+        let rd = ((op >> 8) & 0x7) as usize;
+        let imm = (op & 0xFF) as u32;
+        let op_type = (op >> 11) & 0x3;
+        let (result, c, v) = match op_type {
+            0b01 => self.add_flags(self.regs[rd], imm), // ADD Rd,#imm
+            0b10 => self.sub_flags(self.regs[rd], imm), // CMP Rd,#imm
+            0b00 => (imm, imm != 0, false), // MOV Rd,#imm (carry unaffected? set?)
+            _ => (0, false, false),
+        };
+        self.set_flag(FLAG_Z, result == 0);
+        self.set_flag(FLAG_N, (result >> 31) & 1 != 0);
+        if op_type != 0b00 {
+            self.set_flag(FLAG_C, c);
+            self.set_flag(FLAG_V, v);
+        }
+        if op_type != 0b10 { // MOV and ADD write result; CMP doesn't
+            self.regs[rd] = result;
+        }
+        1
+    }
+
+    fn thumb_alu(&mut self, op: u16) -> u32 {
+        let rd = (op & 0x7) as usize;
+        let rs = ((op >> 3) & 0x7) as usize;
+        let alu_op = (op >> 6) & 0xF;
+        let a = self.regs[rd];
+        let b = self.regs[rs];
+        let mut result = 0u32;
+        match alu_op {
+            0x0 => { result = a & b; self.regs[rd] = result; }
+            0x1 => { result = a ^ b; self.regs[rd] = result; }
+            0x2 => { let (r,c,v) = self.sub_flags(a,b); result=r; self.regs[rd]=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
+            0x3 => { let (r,c,v) = self.sub_flags(b,a); result=r; self.regs[rd]=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
+            0x4 => { let (r,c,v) = self.add_flags(a,b); result=r; self.regs[rd]=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
+            0x5 => { let (r,c,v) = self.add_flags(a,b); result=r; self.regs[rd]=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
+            0x6 => { result = a & b; }
+            0x7 => { result = a ^ b; }
+            0x8 => { let (r,c,v) = self.sub_flags(a,b); result=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
+            0x9 => { let (r,c,v) = self.add_flags(a,b); result=r; self.set_flag(FLAG_C,c); self.set_flag(FLAG_V,v); }
+            0xA => { result = a | b; self.regs[rd]=result; }
+            0xB => { result = a & !b; self.regs[rd]=result; }
+            0xC => { result = a & b; }
+            0xD => { result = !b; self.regs[rd]=result; }
+            0xE => { result = 0u32.wrapping_sub(b); self.regs[rd]=result; }
+            0xF => { result = a | b; self.regs[rd]=result; }
+            _ => {}
+        }
+        self.set_flag(FLAG_Z, result == 0);
+        self.set_flag(FLAG_N, (result >> 31) & 1 != 0);
+        1
+    }
+
+    fn thumb_hi_reg_bx(&mut self, op: u16) -> u32 {
+        let h1 = (op >> 7) & 1;
+        let h2 = (op >> 6) & 1;
+        let rd = ((op & 0x7) as usize) | ((h1 as usize) << 3);
+        let rs = (((op >> 3) & 0x7) as usize) | ((h2 as usize) << 3);
+        let op_type = (op >> 8) & 0x3;
+        match op_type {
+            0b00 => { self.regs[rd] = self.regs[rd].wrapping_add(self.regs[rs]); }
+            0b01 => { self.regs[rd] = self.regs[rs]; }
+            0b10 => {
+                let val = self.regs[rs];
+                self.set_flag(FLAG_Z, val == 0);
+                self.set_flag(FLAG_N, (val >> 31) & 1 != 0);
             }
-            self.set_flag(FLAG_Z, result == 0);
-            self.set_flag(FLAG_N, (result >> 31) & 1 != 0);
-        } else {
-            // Hi register ops / BX
-            let h1 = (op >> 7) & 1;
-            let h2 = (op >> 6) & 1;
-            let rd = ((op & 0x7) as usize) | ((h1 as usize) << 3);
-            let rs = (((op >> 3) & 0x7) as usize) | ((h2 as usize) << 3);
-            let op_type = (op >> 8) & 0x3;
-            match op_type {
-                0b00 => { self.regs[rd] = self.regs[rd].wrapping_add(self.regs[rs]); }
-                0b01 => { self.regs[rd] = self.regs[rs]; }
-                0b10 => {
-                    let val = self.regs[rs];
-                    self.set_flag(FLAG_Z, val == 0);
-                    self.set_flag(FLAG_N, (val >> 31) & 1 != 0);
-                }
-                0b11 => {
-                    let target = self.regs[rs];
-                    self.thumb = (target & 1) != 0;
-                    self.set_flag(FLAG_T, self.thumb);
-                    self.regs[15] = target & !1;
-                }
-                _ => {}
+            0b11 => {
+                let target = self.regs[rs];
+                self.thumb = (target & 1) != 0;
+                self.set_flag(FLAG_T, self.thumb);
+                self.regs[15] = target & !1;
+            }
+            _ => {}
+        }
+        1
+    }
+
+    fn thumb_thumb_misc(&mut self, op: u16, pc: u32) -> u32 {
+        // bits 10-8 select sub-op
+        let sub = (op >> 8) & 0x7;
+        match sub {
+            0b000 => {
+                // ADD SP, #imm
+                let offset = ((op & 0x7F) as u32) << 2;
+                let sub = (op >> 7) & 1 != 0;
+                self.regs[13] = if sub { self.regs[13].wrapping_sub(offset) } else { self.regs[13].wrapping_add(offset) };
+            }
+            0b001 => {
+                // ADD SP, #imm duplicate
+                let offset = ((op & 0x7F) as u32) << 2;
+                let sub = (op >> 7) & 1 != 0;
+                self.regs[13] = if sub { self.regs[13].wrapping_sub(offset) } else { self.regs[13].wrapping_add(offset) };
+            }
+            _ => {
+                // not implemented: CPSR, B{cond}X, etc.
             }
         }
         1
     }
 
-    fn thumb_pc_relative_load(&mut self, op: u16) -> u32 {
+    fn thumb_pc_relative_load(&mut self, op: u16, pc: u32) -> u32 {
         let rd = ((op >> 8) & 0x7) as usize;
         let offset = ((op & 0xFF) as u32) << 2;
-        let addr = (self.regs[15] & !2).wrapping_add(offset);
+        let addr = (pc.wrapping_add(4) & !3).wrapping_add(offset);
+        println!("LDR rd={} pc={:08x} offset={:x} addr={:08x} val={:08x}", rd, pc, offset, addr, self.read32(addr));
         self.regs[rd] = self.read32(addr);
         1
     }
@@ -423,11 +489,11 @@ impl Gba {
         1
     }
 
-    fn thumb_load_address(&mut self, op: u16) -> u32 {
+    fn thumb_load_address(&mut self, op: u16, pc: u32) -> u32 {
         let rd = ((op >> 8) & 0x7) as usize;
         let offset = ((op & 0xFF) as u32) << 2;
         let sp = ((op >> 11) & 1) != 0;
-        let base = if sp { self.regs[13] } else { self.regs[15] & !2 };
+        let base = if sp { self.regs[13] } else { pc.wrapping_add(4) & !3 };
         self.regs[rd] = base.wrapping_add(offset);
         1
     }
@@ -469,19 +535,19 @@ impl Gba {
         1
     }
 
-    fn thumb_conditional_branch(&mut self, op: u16) -> u32 {
+    fn thumb_conditional_branch(&mut self, op: u16, pc: u32) -> u32 {
         let cond = (op >> 8) & 0xF;
         let offset = ((op as i32) << 24 >> 24) as u32;
-        let target = self.regs[15].wrapping_add(offset << 1);
+        let target = pc.wrapping_add(4).wrapping_add(offset << 1);
         if self.condition(cond as u32) {
             self.regs[15] = target;
         }
         1
     }
 
-    fn thumb_unconditional_branch(&mut self, op: u16) -> u32 {
+    fn thumb_unconditional_branch(&mut self, op: u16, pc: u32) -> u32 {
         let offset = (((op as i32) << 21 >> 21) as u32) << 1;
-        self.regs[15] = self.regs[15].wrapping_add(offset);
+        self.regs[15] = pc.wrapping_add(4).wrapping_add(offset);
         1
     }
 

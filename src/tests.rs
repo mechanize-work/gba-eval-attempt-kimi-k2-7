@@ -3,23 +3,27 @@ mod tests {
     use crate::*;
 
     #[test]
-    fn test_trace_to_bx() {
+    fn test_thumb_lsl() {
         unsafe {
             emu_init();
-            let rom = include_bytes!("../dev-roms/anguna.gba");
-            let len = rom.len();
-            ROM_BUF.resize(len, 0);
-            ROM_BUF.copy_from_slice(rom);
-            ROM_LEN = len;
+            let rom = &mut ROM_BUF;
+            rom.resize(64,0);
+            rom[8..12].copy_from_slice(&[0x01,0x00,0x8f,0xe2]); // E28F0001
+            rom[12..16].copy_from_slice(&[0x10,0xff,0x2f,0xe1]);
+            rom[0x10..0x12].copy_from_slice(&[0x02,0x48]); // LDR R0,[PC,#8]
+            rom[0x12..0x14].copy_from_slice(&[0x40,0x01]); // LSLS R0,R0,#5
+            rom[0x1c..0x20].copy_from_slice(&[0x09,0x01,0x00,0x00]);
+            ROM_LEN = 64;
             emu_reset();
             let gba = GBA.as_mut().unwrap();
-            for i in 0..35 {
-                let old = gba.regs[15];
-                let mode = gba.cpsr & 0x1f;
-                let spsr = if mode == 0x11 { gba.spsr_fiq } else if mode == 0x12 { gba.spsr_irq } else if mode == 0x13 { gba.spsr_svc } else if mode == 0x17 { gba.spsr_abt } else if mode == 0x1b { gba.spsr_und } else { 0 };
-                gba.step_cpu();
-                println!("{:03} {:08x} -> {:08x} r0={:08x} cpsr={:08x} spsr_svc={:08x} thumb={}", i, old, gba.regs[15], gba.regs[0], gba.cpsr, gba.spsr_svc, gba.thumb);
-            }
+            gba.regs[15] = 0x08000008;
+            gba.step_cpu();
+            gba.step_cpu();
+            let pc = gba.regs[15];
+            let op = gba.read16(pc);
+            println!("opcode at pc=0x{:08x}: {:04x}", pc, op);
+            gba.step_cpu();
+            println!("after ldr r0={:08x}", gba.regs[0]);
         }
     }
 }
