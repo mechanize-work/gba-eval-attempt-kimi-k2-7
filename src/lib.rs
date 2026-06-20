@@ -107,6 +107,9 @@ const KEYINPUT: usize = 0x130;
 const KEYCNT: usize = 0x132;
 
 fn read_io8(gba: &Gba, addr: usize) -> u8 {
+    if (addr & !1) == 0x202 {
+        return (gba.if_ >> ((addr & 1) * 8)) as u8;
+    }
     gba.io[addr]
 }
 fn read_io16(gba: &Gba, addr: usize) -> u16 {
@@ -114,11 +117,18 @@ fn read_io16(gba: &Gba, addr: usize) -> u16 {
         // keys active-low; KEY_STATE is active-high
         return !(unsafe { KEY_STATE } as u16) & 0x3FF;
     }
+    if (addr & !1) == 0x202 {
+        return gba.if_;
+    }
     read_u16_le(&gba.io, addr)
 }
 fn read_io32(gba: &Gba, addr: usize) -> u32 {
     if (addr & !3) == KEYINPUT {
         return (!(unsafe { KEY_STATE } as u32) & 0x3FF) | ((read_u16_le(&gba.io, KEYCNT) as u32) << 16);
+    }
+    if (addr & !3) == 0x200 {
+        // Reading IE as a word returns IE in lower 16 bits and IF in upper 16 bits.
+        return (gba.ie as u32) | ((gba.if_ as u32) << 16);
     }
     read_u32_le(&gba.io, addr)
 }
@@ -127,8 +137,8 @@ fn write_io8(gba: &mut Gba, addr: usize, v: u8) {
 }
 fn write_io16(gba: &mut Gba, addr: usize, v: u16) {
     write_u16_le(&mut gba.io, addr, v);
-    if addr == 0x200 { gba.ie = v; }
-    if addr == 0x202 { gba.if_ = v; }
+    if (addr & !1) == 0x200 { gba.ie = v; }
+    if (addr & !1) == 0x202 { gba.if_ &= !v; }
     // DMA trigger on control register enable
     if (addr & !1) == 0x0BA || (addr & !1) == 0x0C6 || (addr & !1) == 0x0D2 || (addr & !1) == 0x0DE {
         gba.run_dma(0);
@@ -136,8 +146,10 @@ fn write_io16(gba: &mut Gba, addr: usize, v: u16) {
 }
 fn write_io32(gba: &mut Gba, addr: usize, v: u32) {
     write_u32_le(&mut gba.io, addr, v);
-    if addr == 0x200 { gba.ie = v as u16; }
-    if addr == 0x202 { gba.if_ = v as u16; }
+    if (addr & !3) == 0x200 {
+        gba.ie = v as u16;
+        gba.if_ &= !(v >> 16) as u16;
+    }
     // DMA trigger on control register enable (32-bit write covers control halfword)
     if (addr & !1) == 0x0BA || (addr & !1) == 0x0C6 || (addr & !1) == 0x0D2 || (addr & !1) == 0x0DE {
         gba.run_dma(0);
