@@ -132,47 +132,42 @@ impl Gba {
             for x in 0..WIDTH { out[x] = 0xFFFFFFFF; }
             return;
         }
-        let fb_offset = (line as usize) * WIDTH;
+        let _fb_offset = (line as usize) * WIDTH;
         // backdrop color from palette
         let backdrop = self.pal_color(0);
-        let mut line_buf = [backdrop; WIDTH];
-        let mut obj_buf = [backdrop; WIDTH];
+        let mut bg_buf = [backdrop; WIDTH];
+        let mut bg_priority = [4u32; WIDTH];
+        let mut obj_buf = [0u32; WIDTH];
         let mut obj_priority = [4u32; WIDTH];
 
-        // Render OBJ first into separate buffer
+        // Render OBJ first into separate buffer (index 0 is transparent)
         if (dispcnt >> 12) & 1 != 0 {
             self.render_objs(line, &mut obj_buf, &mut obj_priority);
         }
 
-        // Render backgrounds
+        // Render backgrounds with per-pixel priority
         if mode < 3 {
-            self.render_text_mode(line, mode, &mut line_buf);
+            self.render_text_mode(line, mode, &mut bg_buf, &mut bg_priority);
         } else if mode == 3 {
-            self.render_mode3(line, &mut line_buf);
+            self.render_mode3(line, &mut bg_buf, &mut bg_priority);
         } else if mode == 4 {
-            self.render_mode4(line, &mut line_buf);
+            self.render_mode4(line, &mut bg_buf, &mut bg_priority);
         } else if mode == 5 {
-            self.render_mode5(line, &mut line_buf);
+            self.render_mode5(line, &mut bg_buf, &mut bg_priority);
         }
 
-        // Compose OBJ over BG using priority
-        for x in 0..WIDTH {
-            let obj_px = obj_buf[x];
-            let obj_prio = obj_priority[x];
-            // Simple composition: OBJ if priority < BG priority(0). Real GBA compares per-pixel priority.
-            // For now, draw OBJ if not transparent and priority is 0.
-            if obj_prio < 4 && obj_px != 0 {
-                line_buf[x] = obj_px;
-            }
-        }
-
+        // Compose OBJ over BG using per-pixel priority
         let out = fb_line(line as usize);
         for x in 0..WIDTH {
-            out[x] = line_buf[x];
+            if obj_priority[x] < bg_priority[x] && obj_buf[x] != 0 {
+                out[x] = obj_buf[x];
+            } else {
+                out[x] = bg_buf[x];
+            }
         }
     }
 
-    fn render_text_mode(&mut self, line: u32, mode: u16, buf: &mut [u32; WIDTH]) {
+    fn render_text_mode(&mut self, line: u32, mode: u16, buf: &mut [u32; WIDTH], prio: &mut [u32; WIDTH]) {
         let dispcnt = self.disp_cnt();
         let bg_enable: [bool; 4] = [
             (dispcnt >> 8) & 1 != 0,
@@ -217,51 +212,68 @@ impl Gba {
                         let tx = if hflip { 7 - tile_col } else { tile_col };
 
                         let color;
+                        let idx: u8;
                         if colors_256 {
                             let addr = char_base + tile_index * 64 + ty * 8 + tx;
-                            let idx = self.vram[addr & (VRAM_SIZE - 1)];
+                            idx = self.vram[addr & (VRAM_SIZE - 1)];
                             color = self.pal_color(idx as usize);
                         } else {
                             let addr = char_base + tile_index * 32 + ty * 4 + (tx / 2);
                             let byte = self.vram[addr & (VRAM_SIZE - 1)];
-                            let idx = if tx & 1 == 0 { byte & 0xF } else { byte >> 4 };
+                            idx = if tx & 1 == 0 { byte & 0xF } else { byte >> 4 };
                             let pal_idx = (pal_bank as usize) * 16 + idx as usize;
                             color = self.pal_color(pal_idx);
                         }
-                        buf[x] = color;
+                        // Palette index 0 is transparent; lower priority wins.
+                        if idx != 0 && (priority as u32) < prio[x] {
+                            buf[x] = color;
+                            prio[x] = priority as u32;
+                        }
                     }
                 }
             }
         }
     }
 
-    fn render_mode3(&mut self, line: u32, buf: &mut [u32; WIDTH]) {
+    fn render_mode3(&mut self, line: u32, buf: &mut [u32; WIDTH], prio: &mut [u32; WIDTH]) {
         let base = (line as usize) * WIDTH * 2;
+        let p = (self.read_io16u(BG2CNT) & 0x3) as u32;
         for x in 0..WIDTH {
             let c = read_u16_le(&self.vram, base + x * 2);
-            buf[x] = self.rgb555_to_rgba(c);
+            if p < prio[x] {
+                buf[x] = self.rgb555_to_rgba(c);
+                prio[x] = p;
+            }
         }
     }
 
-    fn render_mode4(&mut self, line: u32, buf: &mut [u32; WIDTH]) {
+    fn render_mode4(&mut self, line: u32, buf: &mut [u32; WIDTH], prio: &mut [u32; WIDTH]) {
         let dispcnt = self.disp_cnt();
         let page = ((dispcnt >> 4) & 1) as usize * 0xA000;
         let base = page + (line as usize) * WIDTH;
+        let p = (self.read_io16u(BG2CNT) & 0x3) as u32;
         for x in 0..WIDTH {
             let idx = self.vram[base + x] as usize;
-            buf[x] = self.pal_color(idx);
+            if idx != 0 && p < prio[x] {
+                buf[x] = self.pal_color(idx);
+                prio[x] = p;
+            }
         }
     }
 
-    fn render_mode5(&mut self, line: u32, buf: &mut [u32; WIDTH]) {
+    fn render_mode5(&mut self, line: u32, buf: &mut [u32; WIDTH], prio: &mut [u32; WIDTH]) {
         let dispcnt = self.disp_cnt();
         let page = ((dispcnt >> 4) & 1) as usize * 0xA000;
         let base = page + (line as usize) * 160 * 2;
         if line >= 128 { return; }
+        let p = (self.read_io16u(BG2CNT) & 0x3) as u32;
         for x in 0..WIDTH {
             let xx = if x < 160 { x } else { 0 };
             let c = read_u16_le(&self.vram, base + xx * 2);
-            buf[x] = self.rgb555_to_rgba(c);
+            if p < prio[x] {
+                buf[x] = self.rgb555_to_rgba(c);
+                prio[x] = p;
+            }
         }
     }
 

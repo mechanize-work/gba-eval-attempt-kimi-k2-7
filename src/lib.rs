@@ -282,7 +282,8 @@ impl Gba {
             if self.bios_state == 0 && prev_pc < BIOS_SIZE as u32 && new_pc >= 0x08000000 {
                 self.bios_state = 1;
                 self.halted = true;
-                self.set_flag(FLAG_I, true); // suppress IRQs during logo hold
+                // Keep IRQs enabled but halt the CPU so ROM waits while the logo is shown.
+                self.set_flag(FLAG_I, false);
             }
             prev_pc = new_pc;
             self.cycles += c as u64;
@@ -316,6 +317,7 @@ impl Gba {
             if self.bios_logo_frames == 0 {
                 self.bios_state = 2;
                 self.halted = false;
+                // Match the real BIOS handover: IRQs enabled, system mode, Thumb off, PC at ROM entry.
                 self.set_flag(FLAG_I, false);
                 self.set_flag(FLAG_T, false);
                 self.thumb = false;
