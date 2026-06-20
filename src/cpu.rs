@@ -159,12 +159,7 @@ impl Gba {
             0x1 => { result = a ^ operand2; }
             0x2 => { let (r, c, v) = self.sub_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
             0x3 => { let (r, c, v) = self.sub_flags(operand2, a); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
-            0x4 => { let (r, c, v) = self.add_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); }
-                #[cfg(test)]
-                if pc == 0x08000018 {
-                    eprintln!("ADD match a={:08x} op2={:08x} result={:08x} rd={}", a, operand2, result, rd);
-                }
-            }
+            0x4 => { let (r, c, v) = self.add_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
             0x5 => { let (r, c, v) = self.add_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
             0x6 => { let (r, c, v) = self.add_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
             0x7 => { let (r, c, v) = self.sub_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
@@ -180,6 +175,7 @@ impl Gba {
         }
         // ARM multiplier field: bits 7-4 must be 1001 for MUL/MLA/UMULL/etc.
         // Detect MUL/MLA inside data-processing class (op=0b000, bit 4 set).
+        // This check must come before the bottom flag-write block.
         if !i && ((opcode >> 4) & 0xF) == 0x9 {
             let rm = (opcode & 0xF) as usize;
             let rs = ((opcode >> 8) & 0xF) as usize;
@@ -220,6 +216,8 @@ impl Gba {
             return 1;
         }
         if s {
+            self.set_flag(FLAG_Z, result == 0);
+            self.set_flag(FLAG_N, (result >> 31) & 1 != 0);
             if rd == 15 {
                 // SPSR->CPSR for exception returns
                 let new_cpsr = match self.mode() {
@@ -234,9 +232,10 @@ impl Gba {
                 self.thumb = (self.cpsr & FLAG_T) != 0;
                 self.regs[15] = result & !1;
             } else {
-                self.set_flag(FLAG_Z, result == 0);
-                self.set_flag(FLAG_N, (result >> 31) & 1 != 0);
-                self.regs[rd] = result;
+                // CMP/CMN/TST/TEQ (subcodes A,B,8,9) do not write Rd
+                if subcode != 0x8 && subcode != 0x9 && subcode != 0xA && subcode != 0xB {
+                    self.regs[rd] = result;
+                }
             }
         } else {
             self.regs[rd] = result;
@@ -375,6 +374,10 @@ impl Gba {
     }
 
     fn arm_branch(&mut self, opcode: u32, pc: u32) -> u32 {
+        let cond = (opcode >> 28) & 0xF;
+        if !self.condition(cond) {
+            return 1;
+        }
         let link = (opcode >> 24) & 1 != 0;
         let offset = ((opcode & 0xFFFFFF) as u32).wrapping_shl(8) as i32 >> 8; // sign extend 24-bit
         let target = pc.wrapping_add(8).wrapping_add((offset as u32).wrapping_shl(2));

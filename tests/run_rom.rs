@@ -25,7 +25,7 @@ fn run_anguna_frames() {
         let buf = emu_rom_buffer();
         std::ptr::copy_nonoverlapping(rom_bytes.as_ptr(), buf, rom_bytes.len());
         emu_load_rom(rom_bytes.len() as i32);
-        for f in 0..=120 {
+        for f in 0..=600 {
             emu_run_frame();
             let gba = GBA.as_mut().unwrap();
             let dispcnt = gba.read16(0x04000000);
@@ -34,7 +34,7 @@ fn run_anguna_frames() {
                 eprintln!("frame {}: pc={:08x} thumb={} dispcnt={:04x} pal0={:04x}",
                     f, gba.pc(), gba.is_thumb(), dispcnt, pal0);
             }
-            if f == 120 {
+            if f == 600 {
                 let pc = gba.pc();
                 eprintln!("  opcode at pc: {:08x}", gba.read32(pc));
                 for i in 0..16 {
@@ -42,7 +42,7 @@ fn run_anguna_frames() {
                 }
                 eprintln!();
             }
-            if f == 0 || f == 60 || f == 120 {
+            if f == 0 || f == 60 || f == 120 || f == 300 || f == 600 {
                 let path = format!("/tmp/anguna_our_f{}.ppm", f);
                 dump_fb(&path);
                 eprintln!("  -> {}", path);

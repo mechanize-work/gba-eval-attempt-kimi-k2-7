@@ -112,6 +112,34 @@ mod tests {
     }
 
     #[test]
+    fn test_thumb_subs_loop() {
+        unsafe {
+            let _guard = test_lock();
+            emu_init();
+            let rom = &mut ROM_BUF;
+            rom.resize(128,0);
+            // movs r1,#8; loop: subs r1,#4; bne loop; bx lr
+            let code: &[u8] = &[
+                0x08,0x21, // movs r1, #8
+                0x04,0x39, // loop: subs r1, #4
+                0xfd,0xd1, // bne loop
+                0x70,0x47, // bx lr
+            ];
+            rom[0x10..0x10+code.len()].copy_from_slice(code);
+            ROM_LEN = 128;
+            emu_reset();
+            let gba = GBA.as_mut().unwrap();
+            gba.set_mode(MODE_SYS);
+            gba.thumb = true;
+            gba.set_flag(FLAG_T, true);
+            gba.regs[14] = 0x08000050 | 1;
+            gba.set_pc(0x08000010);
+            for _ in 0..30 { gba.step_cpu(); if gba.pc() == 0x08000050 { break; } }
+            assert_eq!(gba.reg(1), 0);
+        }
+    }
+
+    #[test]
     fn test_thumb_push_pop() {
         unsafe {
             let _guard = test_lock();
@@ -257,12 +285,7 @@ mod tests {
             gba.thumb = false;
             gba.regs[14] = 0x08000050;
             gba.set_pc(0x08000010);
-            for i in 0..50 {
-                let pc = gba.pc();
-                gba.step_cpu();
-                eprintln!("{} pc={:08x} r2={} r1={} opcode={:08x} cpsr={:08x}", i, pc, gba.reg(2), gba.reg(1), gba.read32(pc), gba.cpsr);
-                if gba.pc() == 0x08000050 { break; }
-            }
+            for _ in 0..50 { gba.step_cpu(); if gba.pc() == 0x08000050 { break; } }
             assert_eq!(gba.reg(2), 5);
         }
     }
