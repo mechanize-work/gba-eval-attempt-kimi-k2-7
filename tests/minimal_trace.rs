@@ -15,7 +15,7 @@ fn minimal_mode3_trace() {
         write(code_addr+8,   0xE5801000);
         write(code_addr+12,  0xE59F2010);
         write(code_addr+16,  0xE59F3010);
-        write(code_addr+20,  0xE1C020B0);
+        write(code_addr+20,  0xE1C230B0);
         write(code_addr+24,  0xEAFFFFFE);
         write(code_addr+28,  0x04000000);
         write(code_addr+32,  0x00000403);
