@@ -216,6 +216,7 @@ impl Gba {
             0x02 => self.ewram[(addr & (EWRAM_SIZE as u32 - 1)) as usize] = v,
             0x03 => self.iwram[(addr & (IWRAM_SIZE as u32 - 1)) as usize] = v,
             0x04 => write_io8(self, (addr & 0x3FF) as usize, v),
+            0x0E => self.sram[(addr & (SRAM_SIZE as u32 - 1)) as usize] = v,
             0x05 => {
                 let a = (addr & 0x3FF) as usize;
                 self.pal[a] = v;
@@ -241,6 +242,7 @@ impl Gba {
             0x02 => write_u16_le(&mut self.ewram, (a & (EWRAM_SIZE as u32 - 1)) as usize, v),
             0x03 => write_u16_le(&mut self.iwram, (a & (IWRAM_SIZE as u32 - 1)) as usize, v),
             0x04 => write_io16(self, (a & 0x3FF) as usize, v),
+            0x0E => write_u16_le(&mut self.sram, (a & (SRAM_SIZE as u32 - 1)) as usize, v),
             0x05 => write_u16_le(&mut self.pal, (a & 0x3FF) as usize, v),
             0x06 => write_u16_le(&mut self.vram, (a & (VRAM_SIZE as u32 - 1)) as usize, v),
             0x07 => write_u16_le(&mut self.oam, (a & 0x3FF) as usize, v),
@@ -253,6 +255,7 @@ impl Gba {
             0x02 => write_u32_le(&mut self.ewram, (a & (EWRAM_SIZE as u32 - 1)) as usize, v),
             0x03 => write_u32_le(&mut self.iwram, (a & (IWRAM_SIZE as u32 - 1)) as usize, v),
             0x04 => write_io32(self, (a & 0x3FF) as usize, v),
+            0x0E => write_u32_le(&mut self.sram, (a & (SRAM_SIZE as u32 - 1)) as usize, v),
             0x05 => {
                 let o = (a & 0x3FF) as usize;
                 write_u32_le(&mut self.pal, o, v);

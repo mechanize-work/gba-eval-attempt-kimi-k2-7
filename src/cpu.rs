@@ -101,8 +101,8 @@ impl Gba {
             self.regs[15] = target & !1;
             return 1;
         }
-        // MRS/MSR
-        if ((opcode >> 24) & 1) != 0 && ((opcode >> 23) & 1) == 0 {
+        // MRS/MSR (bits 25-23 must be 0b010)
+        if ((opcode >> 23) & 0b111) == 0b010 {
             let use_spsr = ((opcode >> 22) & 1) != 0;
             if ((opcode >> 21) & 1) == 0 {
                 // MRS Rd, PSR
@@ -159,7 +159,12 @@ impl Gba {
             0x1 => { result = a ^ operand2; }
             0x2 => { let (r, c, v) = self.sub_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
             0x3 => { let (r, c, v) = self.sub_flags(operand2, a); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
-            0x4 => { let (r, c, v) = self.add_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
+            0x4 => { let (r, c, v) = self.add_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); }
+                #[cfg(test)]
+                if pc == 0x08000018 {
+                    eprintln!("ADD match a={:08x} op2={:08x} result={:08x} rd={}", a, operand2, result, rd);
+                }
+            }
             0x5 => { let (r, c, v) = self.add_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
             0x6 => { let (r, c, v) = self.add_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
             0x7 => { let (r, c, v) = self.sub_flags(a, operand2); result = r; if s { self.set_flag(FLAG_C, c); self.set_flag(FLAG_V, v); } }
