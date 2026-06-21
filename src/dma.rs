@@ -42,6 +42,11 @@ impl Gba {
 
     pub fn run_dma(&mut self, timing: u16) {
         let mut ch = self.dma_channels();
+        // DEBUG
+        if timing == 2 {
+            eprintln!("run_dma(2) called: ch3 enabled={} ctrl={:04x} sad={:08x} dad={:08x} count={:04x}",
+                ch[3].enabled, ch[3].control, ch[3].sad, ch[3].dad, ch[3].count);
+        }
         for i in 0..4 {
             if !ch[i].enabled { continue; }
             let ctrl = ch[i].control;
@@ -50,28 +55,34 @@ impl Gba {
             if i == 0 && timing == 3 { continue; } // DMA0 no video capture
             let unit_size = if (ctrl >> 10) & 1 != 0 { 4 } else { 2 };
             let src_adj = match (ctrl >> 7) & 0b11 {
-                0 => 0u32,
-                1 => unit_size,
-                2 => 0u32.wrapping_sub(unit_size),
+                0 => unit_size,
+                1 => 0u32.wrapping_sub(unit_size),
+                2 => 0u32,
                 _ => continue,
             };
             let dst_adj = match (ctrl >> 5) & 0b11 {
-                0 => 0u32,
-                1 => unit_size,
-                2 => 0u32.wrapping_sub(unit_size),
-                3 => if i == 3 { 0 } else { unit_size },
+                0 => unit_size,
+                1 => 0u32.wrapping_sub(unit_size),
+                2 => 0u32,
+                3 => if i == 3 { unit_size } else { 0u32 },
                 _ => unit_size,
             };
             let mut count = ch[i].count as u32;
             if count == 0 { count = if i == 3 { 0x10000 } else { 0x4000 }; }
             let mut src = ch[i].sad & 0x0FFFFFFF;
             let mut dst = ch[i].dad & 0x0FFFFFFF;
-            for _ in 0..count {
+            if timing == 2 {
+                eprintln!("  DMA{} start src={:08x} dst={:08x} count={} unit={} sadj={} dadj={}",
+                    i, src, dst, count, unit_size, src_adj, dst_adj);
+            }
+            for n in 0..count {
                 if unit_size == 4 {
                     let v = self.read32(src);
+                    if timing == 2 && n < 4 { eprintln!("    read32 {:08x} = {:08x} write to {:08x}", src, v, dst); }
                     self.write32(dst, v);
                 } else {
                     let v = self.read16(src);
+                    if timing == 2 && n < 4 { eprintln!("    read16 {:08x} = {:04x} write to {:08x}", src, v, dst); }
                     self.write16(dst, v);
                 }
                 src = src.wrapping_add(src_adj);

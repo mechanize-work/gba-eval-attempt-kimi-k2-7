@@ -11,17 +11,31 @@ fn anguna_trace_boot5() {
         std::ptr::copy_nonoverlapping(rom_bytes.as_ptr(), buf, rom_bytes.len());
         emu_load_rom(rom_bytes.len() as i32);
         let gba = GBA.as_mut().unwrap();
-        // run using emu_run_frame for 4 frames
-        for _ in 0..4 { emu_run_frame(); }
-        eprintln!("pc={:08x} dispcnt={:04x} pal0={:04x} vcount={}", gba.pc(), gba.read16(0x04000000), gba.read16(0x05000000), gba.read16(0x04000006));
-        let fb = std::slice::from_raw_parts(emu_framebuffer() as *const u8, 240*160*4);
-        let mut cols = std::collections::HashMap::new();
-        for i in 0..(240*160) {
-            let c = (fb[i*4] as u32) | ((fb[i*4+1] as u32) << 8) | ((fb[i*4+2] as u32) << 16);
-            *cols.entry(c).or_insert(0) += 1;
+        let mut step = 0u64;
+        loop {
+            if gba.read16(0x04000000) != 0 { break; }
+            gba.step_cpu(); gba.ppu_advance(1); gba.tick_timers(1);
+            step += 1;
+            if step > 5_000_000 { panic!("timeout"); }
         }
-        let mut top: Vec<_> = cols.iter().collect();
-        top.sort_by_key(|x| -(*x.1 as i32));
-        eprintln!("top colors: {:?}", top.iter().take(5).map(|(c,n)| (format!("{:06x}",c), n)).collect::<Vec<_>>());
+        eprintln!("DISPCNT set at step {} pc={:08x} dispcnt={:04x}", step, gba.pc(), gba.read16(0x04000000));
+        // snapshot palette
+        let mut prev_pal = [0u8; 0x400];
+        for a in 0..prev_pal.len() { prev_pal[a] = gba.read8(0x05000000 + a as u32); }
+        let mut found = false;
+        for _ in 0..1_000_000 {
+            let pc = gba.pc();
+            gba.step_cpu(); gba.ppu_advance(1); gba.tick_timers(1);
+            for a in 0..prev_pal.len() {
+                let new = gba.read8(0x05000000 + a as u32);
+                if new != prev_pal[a] {
+                    if !found { eprintln!("first PAL change at pc={:08x} vc={}", pc, gba.read16(0x04000006)); found = true; }
+                    eprintln!("  PAL[{:03x}] {:02x}->{:02x}", a, prev_pal[a], new);
+                    prev_pal[a] = new;
+                    if a > 16 { return; }
+                }
+            }
+        }
+        eprintln!("no pal change");
     }
 }
