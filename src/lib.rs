@@ -139,9 +139,14 @@ fn write_io16(gba: &mut Gba, addr: usize, v: u16) {
     write_u16_le(&mut gba.io, addr, v);
     if (addr & !1) == 0x200 { gba.ie = v; }
     if (addr & !1) == 0x202 { gba.if_ &= !v; }
-    // DMA trigger on control register enable
-    if (addr & !1) == 0x0BA || (addr & !1) == 0x0C6 || (addr & !1) == 0x0D2 || (addr & !1) == 0x0DE {
-        gba.run_dma(0);
+    // DMA trigger on control register enable (any write to CNT_L or CNT_H)
+    let dma_cnt_addrs: [usize; 8] = [0x0B8, 0x0BA, 0x0C4, 0x0C6, 0x0D0, 0x0D2, 0x0DC, 0x0DE];
+    if dma_cnt_addrs.contains(&(addr & !1)) {
+        let base = addr & !3;
+        let cnt = read_u32_le(&gba.io, base);
+        if (cnt >> 31) != 0 && ((cnt >> 12) & 0b11) == 0 {
+            gba.run_dma(0);
+        }
     }
 }
 fn write_io32(gba: &mut Gba, addr: usize, v: u32) {
@@ -150,8 +155,9 @@ fn write_io32(gba: &mut Gba, addr: usize, v: u32) {
         gba.ie = v as u16;
         gba.if_ &= !(v >> 16) as u16;
     }
-    // DMA trigger on control register enable (32-bit write covers control halfword)
-    if (addr & !1) == 0x0BA || (addr & !1) == 0x0C6 || (addr & !1) == 0x0D2 || (addr & !1) == 0x0DE {
+    // DMA trigger on control register enable
+    let dma_cnt_addrs: [usize; 4] = [0x0B8, 0x0C4, 0x0D0, 0x0DC];
+    if dma_cnt_addrs.contains(&(addr & !3)) && (v >> 31) != 0 && ((v >> 12) & 0b11) == 0 {
         gba.run_dma(0);
     }
 }
