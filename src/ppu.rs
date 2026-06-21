@@ -94,7 +94,7 @@ impl Gba {
                 }
                 self.set_vcount((new_line % SCANLINES_PER_FRAME) as u16);
                 self.update_dispstat(new_line, new_line_cycle);
-                if new_line == VISIBLE_SCANLINES && new_line_cycle == 0 {
+                if line < VISIBLE_SCANLINES && new_line >= VISIBLE_SCANLINES {
                     self.run_dma(2); // VBlank DMA start
                 }
             }
