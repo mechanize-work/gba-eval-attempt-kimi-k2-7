@@ -14,6 +14,7 @@ fn anguna_compare_swi() {
     if !out.status.success() {
         panic!("oracle trace failed: {}", String::from_utf8_lossy(&out.stdout));
     }
-    let state = String::from_utf8_lossy(&fs::read("/tmp/oracle_state.json").unwrap_or_default());
+    let state_bytes = fs::read("/tmp/oracle_state.json").unwrap_or_default();
+    let state = String::from_utf8_lossy(&state_bytes);
     eprintln!("oracle state: {}", state);
 }

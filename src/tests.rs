@@ -4,11 +4,11 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     static TEST_LOCK: AtomicBool = AtomicBool::new(false);
-    struct TestGuard;
+    pub struct TestGuard;
     impl Drop for TestGuard {
         fn drop(&mut self) { TEST_LOCK.store(false, Ordering::SeqCst); }
     }
-    fn test_lock() -> TestGuard {
+    pub fn test_lock() -> TestGuard {
         while TEST_LOCK.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {}
         TestGuard
     }
@@ -432,3 +432,33 @@ mod tests {
         }
     }
 }
+
+    #[test]
+    #[ignore]
+    fn test_dma3_immediate_copy() {
+        use crate::{GBA, ROM_BUF, ROM_MAX, ROM_LEN, emu_init};
+        use crate::tests::tests::test_lock;
+        unsafe {
+            let _guard = test_lock();
+            emu_init();
+            let gba = GBA.as_mut().unwrap();
+            gba.reset();
+            ROM_BUF.resize(ROM_MAX, 0);
+            ROM_LEN = ROM_MAX;
+            // Prepare source data in ROM
+            let off = 0x1234;
+            for (i, b) in [0x10,0x21,0x18,0xff].iter().enumerate() {
+                ROM_BUF[off+i] = *b;
+            }
+            // Set DMA3 regs: SAD=0x08001234, DAD=0x05000000, CNT=0x84000001 (32-bit, immediate, 1 word)
+            gba.write16(0x040000D4, (0x08001234 & 0xffff) as u16);
+            gba.write16(0x040000D6, (0x08001234 >> 16) as u16);
+            gba.write16(0x040000D8, 0);
+            gba.write16(0x040000DA, 0x0500);
+            gba.write16(0x040000DC, 1);
+            gba.write16(0x040000DE, 0x8400);
+            gba.run_dma(0);
+            let v = gba.read32(0x05000000);
+            assert_eq!(v, 0xff182110, "DMA copy mismatch got {:08x}", v);
+        }
+    }
