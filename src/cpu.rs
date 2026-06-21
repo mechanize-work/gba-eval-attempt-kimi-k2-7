@@ -76,7 +76,7 @@ impl Gba {
             0b01100..=0b01101 => self.thumb_load_store_immediate_word_byte(opcode),
             0b10000..=0b10001 => self.thumb_load_store_halfword(opcode),
             0b10010..=0b10011 => self.thumb_load_store_sp_relative(opcode),
-            0b10010..=0b10011 => self.thumb_load_address(opcode, pc),
+            0b10100..=0b10101 => self.thumb_load_address(opcode, pc),
             0b10100..=0b10101 => self.thumb_add_offset_sp(opcode),
             0b10110 | 0b10111 => {
                 let sub = (opcode >> 9) & 0x3;
